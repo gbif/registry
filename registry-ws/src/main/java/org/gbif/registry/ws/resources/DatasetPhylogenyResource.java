@@ -66,11 +66,14 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 @RequestMapping(value = "experimental/dataset", produces = MediaType.APPLICATION_JSON_VALUE)
 public class DatasetPhylogenyResource {
 
+  private static final MediaType TEXT_CSV = new MediaType("text", "csv", StandardCharsets.UTF_8);
+
   private final DatasetPhylogenyService phylogenyService;
   private final DatasetMapper datasetMapper;
 
   public DatasetPhylogenyResource(
-      DatasetPhylogenyService phylogenyService, DatasetMapper datasetMapper) {
+      DatasetPhylogenyService phylogenyService,
+      DatasetMapper datasetMapper) {
     this.phylogenyService = phylogenyService;
     this.datasetMapper = datasetMapper;
   }
@@ -80,7 +83,8 @@ public class DatasetPhylogenyResource {
       summary = "List the phylogenetic trees of a dataset",
       description =
           "Lists the phylogeny files (Nexus, Newick or phyloXML) published in the dataset archive, "
-              + "with a summary of the trees each file contains.",
+              + "with a summary of the trees each file contains and, for the trees interpreted by "
+              + "occurrence processing, the URL of the interpreted tree.",
       extensions =
           @Extension(
               name = "Order",
@@ -265,6 +269,60 @@ public class DatasetPhylogenyResource {
       throw new ResponseStatusException(
           HttpStatus.UNPROCESSABLE_ENTITY, "Invalid phylogeny file " + fileName, e);
     }
+  }
+
+  @Operation(
+      operationId = "getDatasetPhylogenyTreeInterpreted",
+      summary = "Retrieve the interpreted tree of a phylogeny file of a dataset",
+      description =
+          "Returns one tree of a phylogeny file as interpreted by occurrence processing: a CSV "
+              + "with a row per node and its taxonomy. See interpretedUrl in the list of "
+              + "phylogenies.",
+      extensions =
+          @Extension(
+              name = "Order",
+              properties = @ExtensionProperty(name = "Order", value = "0604")))
+  @Docs.DefaultEntityKeyParameter
+  @Parameter(
+      name = "fileName",
+      description = "Name of the phylogeny file, as returned by the list of phylogenies",
+      in = ParameterIn.PATH)
+  @Parameter(
+      name = "index",
+      description = "Position of the tree in the file, starting at 0",
+      in = ParameterIn.PATH)
+  @ApiResponse(
+      responseCode = "200",
+      description = "Interpreted tree",
+      content = @Content(mediaType = "text/csv"))
+  @Docs.DefaultUnsuccessfulReadResponses
+  @GetMapping(
+      value = "{key}/phylogeny/{fileName}/{index}/interpreted",
+      produces = MediaType.ALL_VALUE)
+  public ResponseEntity<Resource> getInterpretedPhylogenyTree(
+      @PathVariable("key") UUID datasetKey,
+      @PathVariable("fileName") String fileName,
+      @PathVariable("index") int index) {
+    checkDatasetExists(datasetKey);
+    Path csv =
+        phylogenyService
+            .getInterpretedCsv(datasetKey, fileName, index)
+            .orElseThrow(
+                () ->
+                    new NotFoundException(
+                        "Interpreted tree " + index + " of phylogeny " + fileName
+                            + " not found for dataset " + datasetKey,
+                        phylogenyUri(datasetKey, fileName)));
+
+    return ResponseEntity.ok()
+        .contentType(TEXT_CSV)
+        .header(
+            HttpHeaders.CONTENT_DISPOSITION,
+            ContentDisposition.inline()
+                .filename(fileName + "_" + index + ".csv", StandardCharsets.UTF_8)
+                .build()
+                .toString())
+        .body(new FileSystemResource(csv));
   }
 
   private static URI phylogenyUri(UUID datasetKey, String fileName) {

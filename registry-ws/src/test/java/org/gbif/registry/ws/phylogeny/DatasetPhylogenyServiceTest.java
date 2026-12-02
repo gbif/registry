@@ -47,6 +47,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -54,16 +55,23 @@ public class DatasetPhylogenyServiceTest {
 
   private static final UUID DATASET_KEY = UUID.randomUUID();
   private static final int MAX_TREES_PER_FILE = 2;
+  private static final String API_ROOT_URL = "https://api.gbif.org/v1/";
+  private static final String CSV = "nodeId,parentId,label,nodeType,support,gbifId\n0,,,INTERNAL,,\n";
 
   @TempDir Path baseDirectory;
 
   private DatasetPhylogenyService service;
   private Path datasetDirectory;
+  private Path interpretedDirectory;
 
   @BeforeEach
   public void setUp() throws IOException {
-    service = new DatasetPhylogenyService(baseDirectory.toString(), MAX_TREES_PER_FILE);
+    Path interpreted = baseDirectory.resolve("interpreted");
+    service =
+        new DatasetPhylogenyService(
+            baseDirectory.toString(), MAX_TREES_PER_FILE, interpreted.toString(), API_ROOT_URL);
     datasetDirectory = Files.createDirectory(baseDirectory.resolve(DATASET_KEY.toString()));
+    interpretedDirectory = Files.createDirectories(interpreted.resolve(DATASET_KEY.toString()));
 
     try (InputStream in =
         DatasetPhylogenyServiceTest.class.getResourceAsStream("/phylogeny/example_tree.nex")) {
@@ -311,5 +319,130 @@ public class DatasetPhylogenyServiceTest {
     assertThrows(
         IOException.class,
         () -> service.getTipNames(DATASET_KEY, "broken.tre", 0, new PagingRequest(0, 20)));
+  }
+
+  @Test
+  public void testGetInterpretedCsv() throws IOException {
+    Path dir = writeInterpreted("2", "example_tree.nex", "example_tree.nex", true, 0, 1);
+
+    assertEquals(
+        dir.resolve("0.csv"),
+        service.getInterpretedCsv(DATASET_KEY, "example_tree.nex", 0).orElseThrow());
+    assertEquals(
+        dir.resolve("1.csv"),
+        service.getInterpretedCsv(DATASET_KEY, "example_tree.nex", 1).orElseThrow());
+    assertTrue(service.getInterpretedCsv(DATASET_KEY, "example_tree.nex", 2).isEmpty());
+    assertTrue(service.getInterpretedCsv(DATASET_KEY, "missing.nex", 0).isEmpty());
+    assertTrue(service.getInterpretedCsv(UUID.randomUUID(), "example_tree.nex", 0).isEmpty());
+  }
+
+  @Test
+  public void testListInterpretedFilesUrls() throws IOException {
+    writeInterpreted("1", "example_tree.nex", "example_tree.nex", true, 0);
+
+    assertEquals(
+        API_ROOT_URL
+            + "experimental/dataset/"
+            + DATASET_KEY
+            + "/phylogeny/example_tree.nex/0/interpreted",
+        listedTree("example_tree.nex").getInterpretedUrl());
+    assertNull(listedTree("tree.nwk").getInterpretedUrl());
+
+    // the cached summaries don't keep the URL
+    Files.delete(interpretedDirectory.resolve("1/example_tree.nex/0.csv"));
+    assertNull(listedTree("example_tree.nex").getInterpretedUrl());
+  }
+
+  private PhylogenyTree listedTree(String fileName) {
+    return service.list(DATASET_KEY).stream()
+        .filter(f -> f.getFileName().equals(fileName))
+        .findFirst()
+        .orElseThrow()
+        .getTrees()
+        .get(0);
+  }
+
+  @Test
+  public void testInterpretedLatestAttempt() throws IOException {
+    writeInterpreted("2", "old.nex", "old.nex", true, 0);
+    writeInterpreted("10", "new.nex", "new.nex", true, 0);
+    // not an attempt
+    writeInterpreted("tmp", "tmp.nex", "tmp.nex", true, 0);
+
+    assertTrue(service.getInterpretedCsv(DATASET_KEY, "new.nex", 0).isPresent());
+    assertTrue(service.getInterpretedCsv(DATASET_KEY, "old.nex", 0).isEmpty());
+    assertTrue(service.getInterpretedCsv(DATASET_KEY, "tmp.nex", 0).isEmpty());
+  }
+
+  @Test
+  public void testInterpretedFolderIsFoundByFileName() throws IOException {
+    // the folders of files with the same safe name get a number
+    Path first = writeInterpreted("1", "my tree.nex", "my_tree.nex", true, 0);
+    Path second = writeInterpreted("1", "my_tree.nex", "my_tree.nex_2", true, 0);
+
+    assertEquals(
+        first.resolve("0.csv"),
+        service.getInterpretedCsv(DATASET_KEY, "my tree.nex", 0).orElseThrow());
+    assertEquals(
+        second.resolve("0.csv"),
+        service.getInterpretedCsv(DATASET_KEY, "my_tree.nex", 0).orElseThrow());
+  }
+
+  @Test
+  public void testInvalidInterpretedFilesAreSkipped() throws IOException {
+    writeInterpreted("1", "broken.nex", "broken.nex", false);
+    Files.writeString(
+        Files.createDirectories(interpretedDirectory.resolve("1/garbage")).resolve("metadata.json"),
+        "not json");
+
+    assertTrue(service.getInterpretedCsv(DATASET_KEY, "broken.nex", 0).isEmpty());
+  }
+
+  @Test
+  public void testInterpretedCsvOutsideTheFolderIsIgnored() throws IOException {
+    Path dir = Files.createDirectories(interpretedDirectory.resolve("1/tree.nex"));
+    Files.writeString(baseDirectory.resolve("secret.csv"), CSV);
+    Files.writeString(
+        dir.resolve("metadata.json"),
+        "{\"fileName\":\"tree.nex\",\"isValid\":true,\"trees\":["
+            + "{\"index\":0,\"csv\":\"../../../../secret.csv\"},{\"index\":1}]}");
+
+    assertTrue(service.getInterpretedCsv(DATASET_KEY, "tree.nex", 0).isEmpty());
+    assertTrue(service.getInterpretedCsv(DATASET_KEY, "tree.nex", 1).isEmpty());
+  }
+
+  @Test
+  public void testInterpretedNotConfigured() throws IOException {
+    writeInterpreted("1", "example_tree.nex", "example_tree.nex", true, 0);
+
+    DatasetPhylogenyService notConfigured =
+        new DatasetPhylogenyService(
+            baseDirectory.toString(), MAX_TREES_PER_FILE, "", API_ROOT_URL);
+    assertTrue(notConfigured.getInterpretedCsv(DATASET_KEY, "example_tree.nex", 0).isEmpty());
+  }
+
+  /** Writes the folder of an interpreted tree file as pipelines does, with a CSV per index. */
+  private Path writeInterpreted(
+      String attempt, String fileName, String directory, boolean valid, int... indexes)
+      throws IOException {
+    Path dir = Files.createDirectories(interpretedDirectory.resolve(attempt).resolve(directory));
+    StringBuilder trees = new StringBuilder();
+    for (int index : indexes) {
+      Files.writeString(dir.resolve(index + ".csv"), CSV);
+      trees
+          .append(trees.length() > 0 ? "," : "")
+          .append(
+              String.format(
+                  "{\"index\":%d,\"treeName\":\"t%d\",\"csv\":\"%d.csv\",\"tips\":1}",
+                  index, index, index));
+    }
+    Files.writeString(
+        dir.resolve("metadata.json"),
+        String.format(
+            "{\"datasetKey\":\"%s\",\"attempt\":%s,\"fileName\":\"%s\",\"directory\":\"%s\","
+                + "\"format\":\"NEXUS\",\"isValid\":%s,\"warnings\":[],\"trees\":[%s],"
+                + "\"created\":\"2026-12-01T12:00:00Z\"}",
+            DATASET_KEY, attempt.matches("\\d+") ? attempt : "0", fileName, directory, valid, trees));
+    return dir;
   }
 }
