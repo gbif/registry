@@ -180,7 +180,10 @@ public class DatasetPhylogenyServiceTest {
 
   @Test
   public void testListDatasetWithoutArchive() {
-    assertTrue(service.list(UUID.randomUUID()).isEmpty());
+    UUID withoutArchive = UUID.randomUUID();
+    assertFalse(service.hasArchive(withoutArchive));
+    assertTrue(service.list(withoutArchive).isEmpty());
+    assertTrue(service.hasArchive(DATASET_KEY));
   }
 
   @Test
@@ -375,6 +378,18 @@ public class DatasetPhylogenyServiceTest {
   }
 
   @Test
+  public void testIncompleteAttemptIsNotServed() throws IOException {
+    writeInterpreted("1", "tree.nex", "tree.nex", true, 0);
+    // being written, or failed
+    Path latest = writeInterpreted("2", "tree.nex", "tree.nex", true, 0);
+    Files.delete(interpretedDirectory.resolve("2/_SUCCESS"));
+
+    Path served = service.getInterpretedCsv(DATASET_KEY, "tree.nex", 0).orElseThrow();
+    assertEquals(interpretedDirectory.resolve("1/tree.nex/0.csv"), served);
+    assertFalse(served.startsWith(latest));
+  }
+
+  @Test
   public void testInterpretedFolderIsFoundByFileName() throws IOException {
     // the folders of files with the same safe name get a number
     Path first = writeInterpreted("1", "my tree.nex", "my_tree.nex", true, 0);
@@ -401,6 +416,7 @@ public class DatasetPhylogenyServiceTest {
   @Test
   public void testInterpretedCsvOutsideTheFolderIsIgnored() throws IOException {
     Path dir = Files.createDirectories(interpretedDirectory.resolve("1/tree.nex"));
+    Files.createFile(interpretedDirectory.resolve("1/_SUCCESS"));
     Files.writeString(baseDirectory.resolve("secret.csv"), CSV);
     Files.writeString(
         dir.resolve("metadata.json"),
@@ -421,11 +437,18 @@ public class DatasetPhylogenyServiceTest {
     assertTrue(notConfigured.getInterpretedCsv(DATASET_KEY, "example_tree.nex", 0).isEmpty());
   }
 
-  /** Writes the folder of an interpreted tree file as pipelines does, with a CSV per index. */
+  /**
+   * Writes the folder of an interpreted tree file as pipelines does, with a CSV per index, and
+   * marks the attempt as complete.
+   */
   private Path writeInterpreted(
       String attempt, String fileName, String directory, boolean valid, int... indexes)
       throws IOException {
     Path dir = Files.createDirectories(interpretedDirectory.resolve(attempt).resolve(directory));
+    Path success = interpretedDirectory.resolve(attempt).resolve("_SUCCESS");
+    if (!Files.exists(success)) {
+      Files.createFile(success);
+    }
     StringBuilder trees = new StringBuilder();
     for (int index : indexes) {
       Files.writeString(dir.resolve(index + ".csv"), CSV);

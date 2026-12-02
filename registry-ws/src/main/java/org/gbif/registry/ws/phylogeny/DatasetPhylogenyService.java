@@ -71,13 +71,15 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <pre>
  * {attempt}/
+ *   _SUCCESS          written once all the files are
  *   example_tree.nex/
  *     0.csv           a CSV per tree, named by the index of the tree in the file
  *     metadata.json   name of the tree file, its folder and its trees
  * </pre>
  *
  * Folder names are the file names made safe as paths, so the folder of a file is found by the
- * {@code fileName} of its metadata.json. The latest attempt is used.
+ * {@code fileName} of its metadata.json. The latest complete attempt, with {@code _SUCCESS}, is
+ * used, so the previous one is served while a new one is written or if it fails.
  */
 @Slf4j
 @Service
@@ -101,6 +103,7 @@ public class DatasetPhylogenyService {
   private static final int SUMMARY_CACHE_SIZE = 1_000;
 
   private static final String METADATA_FILENAME = "metadata.json";
+  private static final String SUCCESS_FILENAME = "_SUCCESS";
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
   private final Path datasetsDirectory;
@@ -150,6 +153,11 @@ public class DatasetPhylogenyService {
     } catch (IOException e) {
       throw new IllegalStateException("Error listing files of dataset " + datasetKey, e);
     }
+  }
+
+  /** Whether the dataset's archive is unpacked in the datasets directory. */
+  public boolean hasArchive(UUID datasetKey) {
+    return Files.isDirectory(datasetDirectory(datasetKey));
   }
 
   /** Path of a phylogeny file of a dataset, if it exists. */
@@ -483,7 +491,13 @@ public class DatasetPhylogenyService {
     }
     return directories(interpretedDirectory.resolve(datasetKey.toString())).stream()
         .filter(dir -> dir.getFileName().toString().matches("\\d+"))
+        .filter(DatasetPhylogenyService::isComplete)
         .max(Comparator.comparingLong(dir -> Long.parseLong(dir.getFileName().toString())));
+  }
+
+  /** Whether pipelines finished writing the attempt. */
+  private static boolean isComplete(Path attempt) {
+    return Files.isRegularFile(attempt.resolve(SUCCESS_FILENAME), LinkOption.NOFOLLOW_LINKS);
   }
 
   /** Folders directly inside a folder, empty if it doesn't exist. */

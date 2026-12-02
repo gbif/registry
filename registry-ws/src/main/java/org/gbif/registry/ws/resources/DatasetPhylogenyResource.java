@@ -95,6 +95,11 @@ public class DatasetPhylogenyResource {
   @GetMapping("{key}/phylogeny")
   public List<PhylogenyFile> listPhylogenies(@PathVariable("key") UUID datasetKey) {
     checkDatasetExists(datasetKey);
+    // so clients can tell a dataset without trees from one whose trees can't be known
+    if (!phylogenyService.hasArchive(datasetKey)) {
+      throw new NotFoundException(
+          "Archive of dataset " + datasetKey + " not found", URI.create("/dataset/" + datasetKey));
+    }
     return phylogenyService.list(datasetKey);
   }
 
