@@ -536,7 +536,8 @@ public class DatasetPhylogenyService {
   private static Map<Integer, Path> csvs(Path directory, Metadata metadata) {
     Map<Integer, Path> csvs = new HashMap<>();
     for (InterpretedTree tree : metadata.trees()) {
-      if (tree.csv() == null) {
+      // without an index the tree is unknown, it isn't taken as tree 0
+      if (tree.index() == null || tree.csv() == null) {
         continue;
       }
       Path csv = directory.resolve(tree.csv()).normalize();
@@ -564,5 +565,5 @@ public class DatasetPhylogenyService {
 
   @JsonIgnoreProperties(ignoreUnknown = true)
   private record InterpretedTree(
-      @JsonProperty("index") int index, @JsonProperty("csv") String csv) {}
+      @JsonProperty("index") Integer index, @JsonProperty("csv") String csv) {}
 }

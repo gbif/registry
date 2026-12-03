@@ -445,6 +445,18 @@ public class DatasetPhylogenyServiceTest {
   }
 
   @Test
+  public void testInterpretedCsvWithoutIndexIsIgnored() throws IOException {
+    Path dir = Files.createDirectories(interpretedDirectory.resolve("1/tree.nex"));
+    Files.createFile(interpretedDirectory.resolve("1/_SUCCESS"));
+    Files.writeString(dir.resolve("0.csv"), CSV);
+    Files.writeString(
+        dir.resolve("metadata.json"),
+        "{\"fileName\":\"tree.nex\",\"isValid\":true,\"trees\":[{\"csv\":\"0.csv\"}]}");
+
+    assertTrue(service.getInterpretedCsv(DATASET_KEY, "tree.nex", 0).isEmpty());
+  }
+
+  @Test
   public void testInterpretedNotConfigured() throws IOException {
     writeInterpreted("1", "example_tree.nex", "example_tree.nex", true, 0);
 
