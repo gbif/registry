@@ -84,7 +84,9 @@ public class DatasetPhylogenyResource {
       description =
           "Lists the phylogeny files (Nexus, Newick or phyloXML) published in the dataset archive, "
               + "with a summary of the trees each file contains and, for the trees interpreted by "
-              + "occurrence processing, the URL of the interpreted tree.",
+              + "occurrence processing, the URL of the interpreted tree. A dataset without an "
+              + "archive, e.g. metadata-only or not crawled yet, returns 404, so it can be told "
+              + "apart from an archive without trees.",
       extensions =
           @Extension(
               name = "Order",
@@ -98,7 +100,8 @@ public class DatasetPhylogenyResource {
     // so clients can tell a dataset without trees from one whose trees can't be known
     if (!phylogenyService.hasArchive(datasetKey)) {
       throw new NotFoundException(
-          "Archive of dataset " + datasetKey + " not found", URI.create("/dataset/" + datasetKey));
+          "Archive of dataset " + datasetKey + " not found",
+          URI.create("/experimental/dataset/" + datasetKey + "/phylogeny"));
     }
     return phylogenyService.list(datasetKey);
   }
