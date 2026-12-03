@@ -24,9 +24,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermission;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -354,6 +356,21 @@ public class DatasetPhylogenyServiceTest {
     // the cached summaries don't keep the URL
     Files.delete(interpretedDirectory.resolve("1/example_tree.nex/0.csv"));
     assertNull(listedTree("example_tree.nex").getInterpretedUrl());
+  }
+
+  @Test
+  public void testListWithUnreadableInterpretedFolder() throws IOException {
+    writeInterpreted("1", "example_tree.nex", "example_tree.nex", true, 0);
+    // listing the dataset's attempts fails
+    Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(interpretedDirectory);
+    Files.setPosixFilePermissions(interpretedDirectory, Set.of());
+    try {
+      // listed without the interpreted URL instead of failing
+      assertNull(listedTree("example_tree.nex").getInterpretedUrl());
+      assertTrue(service.getInterpretedCsv(DATASET_KEY, "example_tree.nex", 0).isEmpty());
+    } finally {
+      Files.setPosixFilePermissions(interpretedDirectory, permissions);
+    }
   }
 
   private PhylogenyTree listedTree(String fileName) {

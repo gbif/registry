@@ -18,6 +18,7 @@ import org.gbif.api.model.common.paging.PagingResponse;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -231,20 +232,27 @@ public class DatasetPhylogenyService {
 
   /**
    * CSVs of the interpreted trees of a dataset, by the name of their file and the index of the
-   * tree. Empty if the dataset wasn't interpreted.
+   * tree. Empty if the dataset wasn't interpreted, or its folder can't be read: the interpreted
+   * trees are an extra, they don't break the listing.
    */
   private Map<String, Map<Integer, Path>> listInterpretedFiles(UUID datasetKey) {
     Map<String, Map<Integer, Path>> files = new HashMap<>();
-    Optional<Path> attempt = latestAttempt(datasetKey);
-    if (attempt.isEmpty()) {
+    try {
+      Optional<Path> attempt = latestAttempt(datasetKey);
+      if (attempt.isEmpty()) {
+        return files;
+      }
+      for (Path directory : directories(attempt.get())) {
+        readMetadata(directory)
+            .filter(Metadata::valid)
+            .ifPresent(metadata -> files.put(metadata.fileName(), csvs(directory, metadata)));
+      }
       return files;
+    } catch (UncheckedIOException e) {
+      // e.g. an NFS problem, or pipelines deleting an old attempt while it's listed
+      log.warn("Can't read the interpreted phylogenies of {}", datasetKey, e);
+      return new HashMap<>();
     }
-    for (Path directory : directories(attempt.get())) {
-      readMetadata(directory)
-          .filter(Metadata::valid)
-          .ifPresent(metadata -> files.put(metadata.fileName(), csvs(directory, metadata)));
-    }
-    return files;
   }
 
   /** A copy of the file with the URLs of its interpreted trees, the summaries are cached. */
@@ -508,7 +516,7 @@ public class DatasetPhylogenyService {
     try (Stream<Path> paths = Files.list(parent)) {
       return paths.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)).toList();
     } catch (IOException e) {
-      throw new IllegalStateException("Error listing " + parent, e);
+      throw new UncheckedIOException("Error listing " + parent, e);
     }
   }
 
