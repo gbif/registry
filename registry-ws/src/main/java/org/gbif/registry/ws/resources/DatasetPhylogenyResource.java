@@ -76,8 +76,7 @@ public class DatasetPhylogenyResource {
   private final DatasetMapper datasetMapper;
 
   public DatasetPhylogenyResource(
-      DatasetPhylogenyService phylogenyService,
-      DatasetMapper datasetMapper) {
+      DatasetPhylogenyService phylogenyService, DatasetMapper datasetMapper) {
     this.phylogenyService = phylogenyService;
     this.datasetMapper = datasetMapper;
   }
