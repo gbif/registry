@@ -68,7 +68,7 @@ public class DatasetPhylogenyResourceTest {
 
     DatasetPhylogenyService service =
         new DatasetPhylogenyService(
-            baseDirectory.toString(), 100, interpreted.toString(), "https://api.gbif.org/v1/");
+            baseDirectory.toString(), 100, interpreted.toString(), "", 0, "https://api.gbif.org/v1/");
     resource = new DatasetPhylogenyResource(service, datasetMapper);
   }
 
@@ -127,16 +127,16 @@ public class DatasetPhylogenyResourceTest {
     assertThrows(NotFoundException.class, () -> resource.listPhylogenies(UUID.randomUUID()));
   }
 
-  /** Writes a complete attempt with the folder of an interpreted file, as pipelines does. */
+  /** Writes the complete trees of an attempt, with the folder of an interpreted file, as pipelines does. */
   private void writeInterpreted(String fileName, String directory, int index) throws IOException {
-    Path attempt = Files.createDirectories(interpretedDirectory.resolve("1"));
-    Path dir = Files.createDirectories(attempt.resolve(directory));
+    Path trees = Files.createDirectories(interpretedDirectory.resolve("1/phylogenetics"));
+    Path dir = Files.createDirectories(trees.resolve(directory));
     Files.writeString(dir.resolve(index + ".csv"), CSV);
     Files.writeString(
         dir.resolve("metadata.json"),
         String.format(
             "{\"fileName\":\"%s\",\"isValid\":true,\"trees\":[{\"index\":%d,\"csv\":\"%d.csv\"}]}",
             fileName, index, index));
-    Files.createFile(attempt.resolve("_SUCCESS"));
+    Files.createFile(trees.resolve("_SUCCESS"));
   }
 }

@@ -22,12 +22,12 @@ import org.gbif.registry.ws.phylogeny.PhylogenyFormat;
 import org.gbif.ws.NotFoundException;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -321,7 +321,7 @@ public class DatasetPhylogenyResource {
                 "Interpreted tree " + index + " of phylogeny " + fileName
                     + " not found for dataset " + datasetKey,
                 phylogenyUri(datasetKey, fileName));
-    Path csv = phylogenyService.getInterpretedCsv(datasetKey, fileName, index).orElseThrow(notFound);
+    InputStream csv = openInterpretedCsv(datasetKey, fileName, index).orElseThrow(notFound);
 
     return ResponseEntity.ok()
         .contentType(TEXT_CSV)
@@ -331,21 +331,19 @@ public class DatasetPhylogenyResource {
                 .filename(fileName + "_" + index + ".csv", StandardCharsets.UTF_8)
                 .build()
                 .toString())
-        .body(open(csv, notFound));
+        .body(new InputStreamResource(csv));
   }
 
   /**
    * Opens the CSV before the response is sent, so a CSV deleted since it was found, when pipelines
-   * replaces the attempt, is not found rather than an error while sending it.
+   * replaces the trees, is not found rather than an error while sending it.
    */
-  private static Resource open(Path csv, Supplier<NotFoundException> notFound) {
+  private Optional<InputStream> openInterpretedCsv(UUID datasetKey, String fileName, int index) {
     try {
-      return new InputStreamResource(Files.newInputStream(csv));
-    } catch (NoSuchFileException e) {
-      throw notFound.get();
+      return phylogenyService.openInterpretedCsv(datasetKey, fileName, index);
     } catch (IOException e) {
       throw new ResponseStatusException(
-          HttpStatus.INTERNAL_SERVER_ERROR, "Error reading " + csv.getFileName(), e);
+          HttpStatus.INTERNAL_SERVER_ERROR, "Error reading interpreted tree " + index, e);
     }
   }
 
