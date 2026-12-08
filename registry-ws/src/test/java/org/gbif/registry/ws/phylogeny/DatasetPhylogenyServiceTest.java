@@ -516,6 +516,60 @@ public class DatasetPhylogenyServiceTest {
     assertEquals(csv("1", "tree.nex", 0), served(DATASET_KEY, "tree.nex", 0));
   }
 
+  @Test
+  public void testMetadataWithoutFileNameIsIgnored() throws IOException {
+    writeInterpreted("1", "tree.nex", "tree.nex", true, 0);
+    Path dir = Files.createDirectories(trees("1").resolve("unnamed"));
+    Files.writeString(dir.resolve("0.csv"), CSV);
+    Files.writeString(
+        dir.resolve(METADATA), "{\"isValid\":true,\"trees\":[{\"index\":0,\"csv\":\"0.csv\"}]}");
+
+    // it doesn't hide the other trees
+    assertEquals(csv("1", "tree.nex", 0), served(DATASET_KEY, "tree.nex", 0));
+  }
+
+  @Test
+  public void testUnavailableMetadataIsNotCached() throws IOException {
+    assertUnavailableIsNotCached(trees("1").resolve("tree.nex").resolve(METADATA));
+  }
+
+  @Test
+  public void testUnavailableCsvIsNotCached() throws IOException {
+    assertUnavailableIsNotCached(trees("1").resolve("tree.nex").resolve("0.csv"));
+  }
+
+  /** A read that fails, e.g. HDFS can't be reached, is read again, not cached as missing */
+  private void assertUnavailableIsNotCached(Path unavailable) throws IOException {
+    Path hdfsSite = baseDirectory.resolve("hdfs-site.xml");
+    Files.writeString(
+        hdfsSite,
+        "<configuration>"
+            + property("fs." + FailingFileSystem.SCHEME + ".impl", FailingFileSystem.class.getName())
+            + property("fs." + FailingFileSystem.SCHEME + ".impl.disable.cache", "true")
+            + "</configuration>");
+    service =
+        new DatasetPhylogenyService(
+            baseDirectory.toString(),
+            MAX_TREES_PER_FILE,
+            FailingFileSystem.SCHEME + "://" + interpretedDirectory.getParent(),
+            hdfsSite.toString(),
+            60,
+            API_ROOT_URL);
+    writeInterpreted("1", "tree.nex", "tree.nex", true, 0);
+
+    FailingFileSystem.failing = unavailable.toString();
+    try {
+      assertNull(served(DATASET_KEY, "tree.nex", 0));
+    } finally {
+      FailingFileSystem.failing = null;
+    }
+    assertEquals(csv("1", "tree.nex", 0), served(DATASET_KEY, "tree.nex", 0));
+  }
+
+  private static String property(String name, String value) {
+    return "<property><name>" + name + "</name><value>" + value + "</value></property>";
+  }
+
   private DatasetPhylogenyService cachedService() {
     return new DatasetPhylogenyService(
         baseDirectory.toString(),

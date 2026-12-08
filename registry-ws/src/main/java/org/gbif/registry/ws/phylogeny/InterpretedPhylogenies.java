@@ -39,6 +39,7 @@ import org.cache2k.io.CacheLoaderException;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import lombok.extern.slf4j.Slf4j;
@@ -147,9 +148,10 @@ class InterpretedPhylogenies {
     }
     Map<String, Map<Integer, Path>> files = new HashMap<>();
     for (Path folder : directories(fs, trees.get())) {
-      readMetadata(fs, folder)
-          .filter(Metadata::valid)
-          .ifPresent(metadata -> files.put(metadata.fileName(), csvs(fs, folder, metadata)));
+      Optional<Metadata> metadata = readMetadata(fs, folder).filter(Metadata::isUsable);
+      if (metadata.isPresent()) {
+        files.put(metadata.get().fileName(), csvs(fs, folder, metadata.get()));
+      }
     }
     return Map.copyOf(files);
   }
@@ -193,19 +195,24 @@ class InterpretedPhylogenies {
         .toList();
   }
 
-  private static Optional<Metadata> readMetadata(FileSystem fs, Path folder) {
+  /**
+   * The metadata of a folder, empty if it has none or it's malformed. Other errors, e.g. HDFS can't
+   * be reached, are thrown, so an incomplete read isn't cached.
+   */
+  private static Optional<Metadata> readMetadata(FileSystem fs, Path folder) throws IOException {
     Path file = new Path(folder, METADATA_FILENAME);
     try (InputStream in = fs.open(file)) {
       return Optional.of(MAPPER.readValue(in, Metadata.class));
     } catch (FileNotFoundException e) {
       return Optional.empty();
-    } catch (IOException e) {
+    } catch (JsonProcessingException e) {
       log.warn("Can't read interpreted phylogeny metadata {}", file, e);
       return Optional.empty();
     }
   }
 
-  private static Map<Integer, Path> csvs(FileSystem fs, Path folder, Metadata metadata) {
+  private static Map<Integer, Path> csvs(FileSystem fs, Path folder, Metadata metadata)
+      throws IOException {
     Map<Integer, Path> csvs = new HashMap<>();
     for (InterpretedTree tree : metadata.trees()) {
       // without an index the tree is unknown, it isn't taken as tree 0
@@ -228,10 +235,11 @@ class InterpretedPhylogenies {
         && !name.equals("..");
   }
 
-  private static boolean isFile(FileSystem fs, Path path) {
+  /** Whether the path is a file, other errors than not finding it are thrown, as in readMetadata */
+  private static boolean isFile(FileSystem fs, Path path) throws IOException {
     try {
       return fs.getFileStatus(path).isFile();
-    } catch (IOException e) {
+    } catch (FileNotFoundException e) {
       return false;
     }
   }
@@ -263,6 +271,11 @@ class InterpretedPhylogenies {
 
     Metadata {
       trees = trees == null ? List.of() : trees;
+    }
+
+    /** Valid, and with the file name its trees are found by */
+    boolean isUsable() {
+      return valid && fileName != null;
     }
   }
 
