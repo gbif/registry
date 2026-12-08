@@ -34,6 +34,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.server.ResponseStatusException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -60,6 +61,8 @@ public class DatasetPhylogenyResourceTest {
         DatasetPhylogenyResourceTest.class.getResourceAsStream("/phylogeny/example_tree.nex")) {
       Files.copy(in, datasetDirectory.resolve("my tree.nex"));
     }
+    // a published tree file that can't be parsed
+    Files.writeString(datasetDirectory.resolve("broken.tre"), "garbage ((( not a tree");
     Path interpreted = baseDirectory.resolve("interpreted");
     interpretedDirectory = Files.createDirectories(interpreted.resolve(DATASET_KEY.toString()));
 
@@ -113,13 +116,25 @@ public class DatasetPhylogenyResourceTest {
   }
 
   @Test
+  public void testInterpretedTreeOfInvalidFileIsUnprocessable() {
+    // pipelines doesn't interpret a file that can't be parsed, as for the tree itself it's a 422
+    ResponseStatusException e =
+        assertThrows(
+            ResponseStatusException.class,
+            () -> resource.getInterpretedPhylogenyTree(DATASET_KEY, "broken.tre", 0));
+
+    assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, e.getStatusCode());
+    assertTrue(e.getReason().startsWith("Invalid phylogeny file broken.tre: "));
+  }
+
+  @Test
   public void testListWithoutArchiveIsNotFound() {
     UUID withoutArchive = UUID.randomUUID();
     when(datasetMapper.get(withoutArchive)).thenReturn(new Dataset());
 
     assertThrows(NotFoundException.class, () -> resource.listPhylogenies(withoutArchive));
     // the dataset exists, so it's the archive that is missing, not the dataset
-    assertEquals(1, resource.listPhylogenies(DATASET_KEY).size());
+    assertEquals(2, resource.listPhylogenies(DATASET_KEY).size());
   }
 
   @Test

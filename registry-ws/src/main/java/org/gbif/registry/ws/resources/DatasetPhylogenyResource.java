@@ -29,7 +29,6 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.Supplier;
 
 import org.forester.phylogeny.Phylogeny;
 import org.springframework.core.io.FileSystemResource;
@@ -306,6 +305,10 @@ public class DatasetPhylogenyResource {
       responseCode = "200",
       description = "Interpreted tree",
       content = @Content(mediaType = "text/csv"))
+  @ApiResponse(
+      responseCode = "422",
+      description = "The phylogeny file can't be parsed, so it isn't interpreted",
+      content = @Content)
   @Docs.DefaultUnsuccessfulReadResponses
   @GetMapping(
       value = "{key}/phylogeny/{fileName}/{index}/interpreted",
@@ -315,13 +318,9 @@ public class DatasetPhylogenyResource {
       @PathVariable("fileName") String fileName,
       @PathVariable("index") int index) {
     checkDatasetExists(datasetKey);
-    Supplier<NotFoundException> notFound =
-        () ->
-            new NotFoundException(
-                "Interpreted tree " + index + " of phylogeny " + fileName
-                    + " not found for dataset " + datasetKey,
-                phylogenyUri(datasetKey, fileName));
-    InputStream csv = openInterpretedCsv(datasetKey, fileName, index).orElseThrow(notFound);
+    InputStream csv =
+        openInterpretedCsv(datasetKey, fileName, index)
+            .orElseThrow(() -> notInterpreted(datasetKey, fileName, index));
 
     return ResponseEntity.ok()
         .contentType(TEXT_CSV)
@@ -345,6 +344,23 @@ public class DatasetPhylogenyResource {
       throw new ResponseStatusException(
           HttpStatus.INTERNAL_SERVER_ERROR, "Error reading interpreted tree " + index, e);
     }
+  }
+
+  /**
+   * 422 if the file can't be parsed, as for the tree itself: it's never interpreted until it's
+   * fixed. Otherwise 404, e.g. not interpreted yet.
+   */
+  private RuntimeException notInterpreted(UUID datasetKey, String fileName, int index) {
+    Optional<PhylogenyFile> file = phylogenyService.getSummary(datasetKey, fileName);
+    if (file.isPresent() && !file.get().isValid()) {
+      return new ResponseStatusException(
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          "Invalid phylogeny file " + fileName + ": " + file.get().getError());
+    }
+    return new NotFoundException(
+        "Interpreted tree " + index + " of phylogeny " + fileName + " not found for dataset "
+            + datasetKey,
+        phylogenyUri(datasetKey, fileName));
   }
 
   private static URI phylogenyUri(UUID datasetKey, String fileName) {

@@ -140,6 +140,11 @@ public class DatasetPhylogenyService {
     return Files.isDirectory(datasetDirectory(datasetKey));
   }
 
+  /** Summary of a phylogeny file of a dataset, as in the list, if the file exists. */
+  public Optional<PhylogenyFile> getSummary(UUID datasetKey, String fileName) {
+    return getFile(datasetKey, fileName).map(this::summary);
+  }
+
   /** Path of a phylogeny file of a dataset, if it exists. */
   public Optional<Path> getFile(UUID datasetKey, String fileName) {
     Path datasetDirectory = datasetDirectory(datasetKey);
