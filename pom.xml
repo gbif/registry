@@ -11,7 +11,7 @@
 
   <groupId>org.gbif.registry</groupId>
   <artifactId>registry-parent</artifactId>
-  <version>4.2.35-SNAPSHOT</version>
+  <version>4.2.37-SNAPSHOT</version>
   <name>GBIF Registry Parent</name>
   <description>GBIF Registry project</description>
 
@@ -90,12 +90,12 @@
     <gbif-api.version>2.4.31-dna-SNAPSHOT</gbif-api.version>
     <gbif-common.version>0.60</gbif-common.version>
     <gbif-common-mybatis.version>2.0.0</gbif-common-mybatis.version>
-    <gbif-common-ws.version>2.1.4</gbif-common-ws.version>
+    <gbif-common-ws.version>2.1.5</gbif-common-ws.version>
     <gbif-directory.version>3.9</gbif-directory.version>
     <gbif-doi.version>3.0.3</gbif-doi.version>
     <gbif-download-query-tools.version>2.0.13</gbif-download-query-tools.version>
     <gbif-httputils.version>0.10</gbif-httputils.version>
-    <gbif-metadata-profile.version>3.0</gbif-metadata-profile.version>
+    <gbif-metadata-profile.version>3.3</gbif-metadata-profile.version>
     <gbif-parsers.version>0.67</gbif-parsers.version>
     <gbif-postal-service.version>2.1.11</gbif-postal-service.version>
     <xoai.version>4.1.0-gbif-4</xoai.version>
