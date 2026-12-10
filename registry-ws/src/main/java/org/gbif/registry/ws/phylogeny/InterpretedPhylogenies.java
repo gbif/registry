@@ -46,23 +46,22 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * Finds the CSVs of the trees interpreted by occurrence pipelines, one row per node with its
- * taxonomy. Pipelines writes them in HDFS, in a {@code phylogenetics} folder of the attempt, next
- * to the rest of its output, with a folder per tree file:
+ * taxonomy. Pipelines writes them in HDFS, in a {@code phylogenetics} folder of the dataset, next
+ * to its attempts, with a folder per tree file:
  *
  * <pre>
- * {interpretedDirectory}/{datasetKey}/{attempt}/
- *   simple_occurrence/   the rest of the interpretation's output
- *   phylogenetics/
- *     _SUCCESS           written once all the files are
+ * {interpretedDirectory}/{datasetKey}/
+ *   {attempt}/           the interpretation's output
+ *   phylogenetics/       complete trees, only ever renamed into place
  *     example_tree.nex/
  *       0.csv            a CSV per tree, named by the index of the tree in the file
  *       metadata.json    name of the tree file, its folder and its trees
  * </pre>
  *
  * Folder names are the file names made safe as paths, so the folder of a file is found by the
- * {@code fileName} of its metadata.json. The trees of the latest attempt with {@code
- * phylogenetics/_SUCCESS} are used, so the previous ones are served while new ones are written or
- * if they fail.
+ * {@code fileName} of its metadata.json. Pipelines replaces the folder with a rename once new trees
+ * are complete, so the previous ones are served while new ones are written or if they fail, and the
+ * folder needs no {@code _SUCCESS} marker.
  *
  * <p>Read through Hadoop's file system: {@code interpretedDirectory} is e.g. {@code
  * hdfs://gbif-hdfs/data/ingest}, or a local path in tests. What is found for a dataset is cached
@@ -74,9 +73,6 @@ class InterpretedPhylogenies {
 
   static final String PHYLOGENETICS = "phylogenetics";
   static final String METADATA_FILENAME = "metadata.json";
-  static final String SUCCESS_FILENAME = "_SUCCESS";
-
-  private static final Pattern ATTEMPT = Pattern.compile("\\d+");
 
   // a CSV name as pipelines writes it, e.g. 0.csv: a single path segment
   private static final Pattern CSV_NAME = Pattern.compile("[A-Za-z0-9._-]+");
@@ -142,12 +138,9 @@ class InterpretedPhylogenies {
 
   private Map<String, Map<Integer, Path>> read(UUID datasetKey) throws IOException {
     FileSystem fs = fileSystem();
-    Optional<Path> trees = latestTrees(fs, new Path(directory, datasetKey.toString()));
-    if (trees.isEmpty()) {
-      return Map.of();
-    }
+    Path trees = new Path(new Path(directory, datasetKey.toString()), PHYLOGENETICS);
     Map<String, Map<Integer, Path>> files = new HashMap<>();
-    for (Path folder : directories(fs, trees.get())) {
+    for (Path folder : directories(fs, trees)) {
       Optional<Metadata> metadata = readMetadata(fs, folder).filter(Metadata::isUsable);
       if (metadata.isPresent()) {
         files.put(metadata.get().fileName(), csvs(fs, folder, metadata.get()));
@@ -163,24 +156,6 @@ class InterpretedPhylogenies {
   private FileSystem fileSystem() throws IOException {
     FileSystem fs = directory.getFileSystem(conf);
     return fs instanceof LocalFileSystem local ? local.getRawFileSystem() : fs;
-  }
-
-  /** The {@code phylogenetics} folder of the latest attempt whose trees are complete. */
-  private static Optional<Path> latestTrees(FileSystem fs, Path datasetDirectory)
-      throws IOException {
-    Path latest = null;
-    long latestAttempt = -1;
-    for (Path attempt : directories(fs, datasetDirectory)) {
-      String name = attempt.getName();
-      Path trees = new Path(attempt, PHYLOGENETICS);
-      if (ATTEMPT.matcher(name).matches()
-          && Long.parseLong(name) > latestAttempt
-          && fs.exists(new Path(trees, SUCCESS_FILENAME))) {
-        latest = trees;
-        latestAttempt = Long.parseLong(name);
-      }
-    }
-    return Optional.ofNullable(latest);
   }
 
   /** Folders directly inside a folder, empty if it doesn't exist. */

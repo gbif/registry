@@ -142,9 +142,9 @@ public class DatasetPhylogenyResourceTest {
     assertThrows(NotFoundException.class, () -> resource.listPhylogenies(UUID.randomUUID()));
   }
 
-  /** Writes the complete trees of an attempt, with the folder of an interpreted file, as pipelines does. */
+  /** Writes the complete trees of the dataset, with the folder of an interpreted file, as pipelines does. */
   private void writeInterpreted(String fileName, String directory, int index) throws IOException {
-    Path trees = Files.createDirectories(interpretedDirectory.resolve("1/phylogenetics"));
+    Path trees = Files.createDirectories(interpretedDirectory.resolve("phylogenetics"));
     Path dir = Files.createDirectories(trees.resolve(directory));
     Files.writeString(dir.resolve(index + ".csv"), CSV);
     Files.writeString(
@@ -152,6 +152,5 @@ public class DatasetPhylogenyResourceTest {
         String.format(
             "{\"fileName\":\"%s\",\"isValid\":true,\"trees\":[{\"index\":%d,\"csv\":\"%d.csv\"}]}",
             fileName, index, index));
-    Files.createFile(trees.resolve("_SUCCESS"));
   }
 }
