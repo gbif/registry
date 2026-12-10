@@ -14,6 +14,8 @@
 package org.gbif.registry.cli.directoryupdate;
 
 import org.gbif.registry.cli.common.DbConfiguration;
+import org.gbif.common.messaging.config.MessagingConfiguration;
+import org.gbif.common.messaging.api.messages.DirectoryChangedMessage;
 import org.gbif.registry.cli.common.DirectoryConfiguration;
 
 import java.util.StringJoiner;
@@ -40,6 +42,24 @@ public class DirectoryUpdateConfiguration {
   @Parameter(names = "--frequency-in-hour")
   public Integer frequencyInHour = 24;
 
+  /**
+   * RabbitMQ connection used to listen for {@link DirectoryChangedMessage}s published by the
+   * Directory. When not configured, only the scheduled synchronization runs.
+   */
+  @Valid public MessagingConfiguration messaging;
+
+  @NotNull
+  @Parameter(names = "--queue-name")
+  public String queueName = "directory-changed-registry";
+
+  @NotNull
+  @Parameter(names = "--exchange")
+  public String exchange = "directory";
+
+  @NotNull
+  @Parameter(names = "--routing-key")
+  public String routingKey = DirectoryChangedMessage.ROUTING_KEY;
+
   @Override
   public String toString() {
     return new StringJoiner(", ", DirectoryUpdateConfiguration.class.getSimpleName() + "[", "]")
@@ -47,6 +67,10 @@ public class DirectoryUpdateConfiguration {
         .add("directory=" + directory)
         .add("startTime='" + startTime + "'")
         .add("frequencyInHour=" + frequencyInHour)
+        .add("messaging=" + messaging)
+        .add("queueName='" + queueName + "'")
+        .add("exchange='" + exchange + "'")
+        .add("routingKey='" + routingKey + "'")
         .toString();
   }
 }
