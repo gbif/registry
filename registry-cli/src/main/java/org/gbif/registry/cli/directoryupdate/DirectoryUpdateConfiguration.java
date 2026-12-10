@@ -13,9 +13,9 @@
  */
 package org.gbif.registry.cli.directoryupdate;
 
-import org.gbif.registry.cli.common.DbConfiguration;
-import org.gbif.common.messaging.config.MessagingConfiguration;
 import org.gbif.common.messaging.api.messages.DirectoryChangedMessage;
+import org.gbif.common.messaging.config.MessagingConfiguration;
+import org.gbif.registry.cli.common.DbConfiguration;
 import org.gbif.registry.cli.common.DirectoryConfiguration;
 
 import java.util.StringJoiner;
