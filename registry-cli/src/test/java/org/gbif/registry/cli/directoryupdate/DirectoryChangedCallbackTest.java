@@ -13,6 +13,7 @@
  */
 package org.gbif.registry.cli.directoryupdate;
 
+import org.gbif.common.messaging.api.messages.DirectoryChangedMessage;
 import org.gbif.ws.json.JacksonJsonObjectMapperProvider;
 
 import org.junit.jupiter.api.Test;

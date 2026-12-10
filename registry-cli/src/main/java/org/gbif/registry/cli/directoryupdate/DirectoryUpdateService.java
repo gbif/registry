@@ -16,6 +16,7 @@ package org.gbif.registry.cli.directoryupdate;
 import org.gbif.common.messaging.DefaultMessageRegistry;
 import org.gbif.common.messaging.MessageListener;
 import org.gbif.common.messaging.api.MessageRegistry;
+import org.gbif.common.messaging.api.messages.DirectoryChangedMessage;
 import org.gbif.registry.cli.common.spring.SpringContextBuilder;
 import org.gbif.registry.service.WithMyBatis;
 import org.gbif.ws.json.JacksonJsonObjectMapperProvider;
@@ -96,8 +97,15 @@ public class DirectoryUpdateService extends AbstractIdleService {
 
   @Override
   protected void startUp() throws IOException {
+    // the listener first: if it fails nothing is running, AbstractIdleService doesn't call
+    // shutDown() after a failed startUp()
+    try {
+      startListener();
+    } catch (IOException | RuntimeException e) {
+      closeListener();
+      throw e;
+    }
     startScheduler();
-    startListener();
   }
 
   private void startScheduler() {
@@ -136,6 +144,7 @@ public class DirectoryUpdateService extends AbstractIdleService {
       return;
     }
 
+    // the exchange and routing key can be overridden in the configuration
     MessageRegistry messageRegistry = new DefaultMessageRegistry();
     messageRegistry.register(DirectoryChangedMessage.class, config.exchange, config.routingKey);
     listener =
@@ -160,10 +169,15 @@ public class DirectoryUpdateService extends AbstractIdleService {
 
   @Override
   protected void shutDown() {
+    closeListener();
+    scheduler.shutdown();
+  }
+
+  private void closeListener() {
     if (listener != null) {
       listener.close();
+      listener = null;
     }
-    scheduler.shutdown();
   }
 
   public ApplicationContext getContext() {

@@ -159,14 +159,16 @@ public class DirectoryUpdater {
 
   /**
    * Apply the updates from the Directory to the Registry (if required) for the participant that
-   * owns the given Directory Node.
+   * owns the given Directory Node. If the node was deleted or detached from its participant, the
+   * previous participant is unknown so a full synchronization is run instead.
    */
   public void applyUpdatesForDirectoryNode(int directoryNodeId) {
     Node directoryNode = directoryNodeService.get(directoryNodeId);
-    if (directoryNode == null) {
-      LOG.warn("Directory Node {} not found, nothing to synchronize", directoryNodeId);
-    } else if (directoryNode.getParticipantId() == null) {
-      LOG.warn("Directory Node {} without link to a Participant skipped.", directoryNodeId);
+    if (directoryNode == null || directoryNode.getParticipantId() == null) {
+      LOG.info(
+          "Participant of Directory Node {} can't be resolved, running a full synchronization",
+          directoryNodeId);
+      applyUpdates();
     } else {
       applyUpdatesForParticipant(directoryNode.getParticipantId());
     }

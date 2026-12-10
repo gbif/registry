@@ -14,6 +14,7 @@
 package org.gbif.registry.cli.directoryupdate;
 
 import org.gbif.common.messaging.AbstractMessageCallback;
+import org.gbif.common.messaging.api.messages.DirectoryChangedMessage;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

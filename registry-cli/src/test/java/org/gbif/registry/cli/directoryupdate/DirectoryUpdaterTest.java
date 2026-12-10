@@ -13,6 +13,8 @@
  */
 package org.gbif.registry.cli.directoryupdate;
 
+import org.gbif.api.model.common.paging.PagingRequest;
+import org.gbif.api.model.common.paging.PagingResponse;
 import org.gbif.api.model.directory.Node;
 import org.gbif.api.model.directory.Participant;
 import org.gbif.api.model.registry.Identifier;
@@ -133,6 +135,21 @@ public class DirectoryUpdaterTest {
     updater.applyUpdatesForDirectoryNode(7);
 
     verify(participantService).get(PARTICIPANT_ID);
+  }
+
+  @Test
+  public void testUnresolvedDirectoryNodeRunsFullSync() {
+    when(nodeService.get(7)).thenReturn(null);
+    when(participantService.list(any(), any(PagingRequest.class)))
+        .thenReturn(new PagingResponse<>(0L, 0, 0L, Collections.emptyList()));
+    when(nodeService.list(any(), any(PagingRequest.class)))
+        .thenReturn(new PagingResponse<>(0L, 0, 0L, Collections.emptyList()));
+    when(nodeMapper.list(any(NodeListParams.class))).thenReturn(Collections.emptyList());
+
+    updater.applyUpdatesForDirectoryNode(7);
+
+    verify(participantService).list(any(), any(PagingRequest.class));
+    verify(participantService, never()).get(any());
   }
 
   private static Participant participant() {
