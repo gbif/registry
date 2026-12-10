@@ -27,6 +27,7 @@ import org.gbif.registry.persistence.mapper.NodeMapper;
 import org.gbif.registry.persistence.mapper.params.NodeListParams;
 import org.gbif.registry.service.WithMyBatis;
 
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -75,8 +76,13 @@ public class DirectoryUpdater {
     this.withMyBatis = withMyBatis;
   }
 
-  /** Apply the updates from the Directory to the Registry (if required) */
-  public void applyUpdates() {
+  /**
+   * Apply the updates from the Directory to the Registry (if required) for all participants.
+   *
+   * <p>Synchronized with the per-participant variants so a scheduled run and a run triggered by a
+   * Directory message can't race and create the same Registry Node twice.
+   */
+  public synchronized void applyUpdates() {
     // get all participant from the Directory
     PagingResponse<Participant> participants =
         directoryParticipantService.list(null, new PagingRequest(0, DEFAULT_MAX_LIMIT));
@@ -91,7 +97,7 @@ public class DirectoryUpdater {
 
     for (Node node : nodes.getResults()) {
       if (node.getParticipantId() != null) {
-        nodeByParticipantsId.put(node.getParticipantId(), node);
+        nodeByParticipantsId.merge(node.getParticipantId(), node, DirectoryUpdater::lowestId);
       } else {
         LOG.warn("Directory Node {} without link to a Participant skipped.", node.getId());
       }
@@ -102,20 +108,16 @@ public class DirectoryUpdater {
             NodeListParams.builder().page(new PagingRequest(0, DEFAULT_MAX_LIMIT)).build());
     Integer participantId;
     Participant participant;
-    Node directoryNode;
     Set<Integer> participantFoundInRegistry = new HashSet<>();
     for (org.gbif.api.model.registry.Node registryNode : registryNodes) {
       participantId = findParticipantId(registryNode);
       if (participantId != null) {
         participant = participantsById.get(participantId);
-        directoryNode = nodeByParticipantsId.get(participantId);
         participantFoundInRegistry.add(participantId);
         if (participant != null) {
-          if (shouldUpdateRegistryNode(registryNode, participant, directoryNode)) {
-            updateRegistryNode(registryNode, participant, directoryNode);
-          }
+          syncRegistryNode(registryNode, participant, nodeByParticipantsId.get(participantId));
         } else {
-          LOG.warn("Can't find participantId {} in the Directory", participantId);
+          flagMissingFromDirectory(registryNode, participantId);
         }
       }
     }
@@ -124,10 +126,102 @@ public class DirectoryUpdater {
     // copy keys (participantId)
     for (Integer remainingParticipantId :
         Sets.difference(participantsById.keySet(), participantFoundInRegistry)) {
-      participant = participantsById.get(remainingParticipantId);
-      directoryNode = nodeByParticipantsId.get(remainingParticipantId);
-      createRegistryNode(participant, directoryNode);
+      createRegistryNode(
+          participantsById.get(remainingParticipantId),
+          nodeByParticipantsId.get(remainingParticipantId));
     }
+  }
+
+  /**
+   * Apply the updates from the Directory to the Registry (if required) for a single participant.
+   * Creates the Registry Node if the participant has none yet. If the participant no longer exists
+   * in the Directory, the linked Registry Node(s) are flagged (logged) but never deleted.
+   */
+  public synchronized void applyUpdatesForParticipant(int participantId) {
+    Participant participant = directoryParticipantService.get(participantId);
+    List<org.gbif.api.model.registry.Node> registryNodes = findRegistryNodes(participantId);
+
+    if (participant == null) {
+      if (registryNodes.isEmpty()) {
+        LOG.warn("Participant {} not found in the Directory nor in the Registry", participantId);
+      }
+      registryNodes.forEach(n -> flagMissingFromDirectory(n, participantId));
+      return;
+    }
+
+    Node directoryNode = findDirectoryNode(participant);
+    if (registryNodes.isEmpty()) {
+      createRegistryNode(participant, directoryNode);
+    } else {
+      registryNodes.forEach(n -> syncRegistryNode(n, participant, directoryNode));
+    }
+  }
+
+  /**
+   * Apply the updates from the Directory to the Registry (if required) for the participant that
+   * owns the given Directory Node. If the node was deleted or detached from its participant, the
+   * previous participant is unknown so a full synchronization is run instead.
+   */
+  public void applyUpdatesForDirectoryNode(int directoryNodeId) {
+    Node directoryNode = directoryNodeService.get(directoryNodeId);
+    if (directoryNode == null || directoryNode.getParticipantId() == null) {
+      LOG.info(
+          "Participant of Directory Node {} can't be resolved, running a full synchronization",
+          directoryNodeId);
+      applyUpdates();
+    } else {
+      applyUpdatesForParticipant(directoryNode.getParticipantId());
+    }
+  }
+
+  private List<org.gbif.api.model.registry.Node> findRegistryNodes(int participantId) {
+    return nodeMapper.list(
+        NodeListParams.builder()
+            .identifierType(IdentifierType.GBIF_PARTICIPANT)
+            .identifier(String.valueOf(participantId))
+            .page(new PagingRequest(0, DEFAULT_MAX_LIMIT))
+            .build());
+  }
+
+  /**
+   * Picks the Directory Node used as source for the Registry Node title. Uses the lowest id when a
+   * participant has several nodes so the full and per-participant synchronizations agree.
+   */
+  @Nullable
+  private Node findDirectoryNode(Participant participant) {
+    if (participant.getNodes() == null) {
+      return null;
+    }
+    return participant.getNodes().stream()
+        .filter(n -> n.getId() != null)
+        .min(Comparator.comparing(Node::getId))
+        // the nodes embedded in the participant may be partial
+        .map(n -> directoryNodeService.get(n.getId()))
+        .orElse(null);
+  }
+
+  private static Node lowestId(Node n1, Node n2) {
+    return n1.getId() != null && (n2.getId() == null || n1.getId() <= n2.getId()) ? n1 : n2;
+  }
+
+  private void syncRegistryNode(
+      org.gbif.api.model.registry.Node registryNode,
+      Participant participant,
+      @Nullable Node directoryNode) {
+    if (shouldUpdateRegistryNode(registryNode, participant, directoryNode)) {
+      updateRegistryNode(registryNode, participant, directoryNode);
+    }
+  }
+
+  /** Registry Nodes are never deleted automatically, the removal must be reviewed manually. */
+  private static void flagMissingFromDirectory(
+      org.gbif.api.model.registry.Node registryNode, int participantId) {
+    LOG.warn(
+        "Registry Node {} ({}) is linked to participant {} which is not in the Directory anymore."
+            + " It requires manual review.",
+        registryNode.getTitle(),
+        registryNode.getKey(),
+        participantId);
   }
 
   /** Create a Registry Node (in the database) from a Directory Participant and Node. */
