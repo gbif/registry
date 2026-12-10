@@ -50,7 +50,7 @@ public class DirectoryUpdateServiceTest {
   }
 
   @Test
-  public void testStartUpAllDefaultParameters() {
+  public void testStartUpAllDefaultParameters() throws Exception {
     // given
     DirectoryUpdateService directoryUpdateService =
         new DirectoryUpdateService(config, contextMock, schedulerMock);
@@ -69,7 +69,7 @@ public class DirectoryUpdateServiceTest {
   }
 
   @Test
-  public void testStartUpCustomStartTimeAndFrequency() {
+  public void testStartUpCustomStartTimeAndFrequency() throws Exception {
     // given
     config.startTime = LocalTime.now().plus(1L, ChronoUnit.MINUTES).toString();
     config.frequencyInHour = 12;
@@ -91,7 +91,7 @@ public class DirectoryUpdateServiceTest {
   }
 
   @Test
-  public void testStartUpStartTimePassed() {
+  public void testStartUpStartTimePassed() throws Exception {
     // given
     config.startTime = LocalTime.now().minusMinutes(1).toString();
 
