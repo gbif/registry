@@ -20,10 +20,15 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import lombok.AllArgsConstructor;
 import lombok.Data;
+import lombok.NoArgsConstructor;
+import lombok.With;
 
 /** A file of a dataset archive that is published as a phylogenetic tree. */
 @Data
+@NoArgsConstructor
+@AllArgsConstructor
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class PhylogenyFile {
 
@@ -44,7 +49,7 @@ public class PhylogenyFile {
   private String error;
 
   @Schema(description = "Trees contained in the file. A Nexus or phyloXML file can contain several trees.")
-  private List<PhylogenyTree> trees = new ArrayList<>();
+  @With private List<PhylogenyTree> trees = new ArrayList<>();
 
   @Schema(
       description =
