@@ -16,15 +16,10 @@ package org.gbif.registry.ws.phylogeny;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import io.swagger.v3.oas.annotations.media.Schema;
-import lombok.AllArgsConstructor;
 import lombok.Data;
-import lombok.NoArgsConstructor;
-import lombok.With;
 
 /** Summary of a single tree, built from {@link org.forester.phylogeny.Phylogeny}. */
 @Data
-@NoArgsConstructor
-@AllArgsConstructor
 @JsonInclude(JsonInclude.Include.NON_EMPTY)
 public class PhylogenyTree {
 
@@ -75,11 +70,4 @@ public class PhylogenyTree {
 
   @Schema(description = "Maximum distance from the root to a tip, using branch lengths.")
   private Double height;
-
-  @Schema(
-      description =
-          "URL of the interpreted tree: a CSV with a row per node and its taxonomy. Only for "
-              + "trees interpreted by occurrence processing.")
-  @With
-  private String interpretedUrl;
 }

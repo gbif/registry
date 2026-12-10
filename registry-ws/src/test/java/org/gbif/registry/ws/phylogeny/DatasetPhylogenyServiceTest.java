@@ -24,12 +24,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
-import java.nio.file.attribute.PosixFilePermission;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -50,7 +47,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -58,32 +54,16 @@ public class DatasetPhylogenyServiceTest {
 
   private static final UUID DATASET_KEY = UUID.randomUUID();
   private static final int MAX_TREES_PER_FILE = 2;
-  private static final String API_ROOT_URL = "https://api.gbif.org/v1/";
-  // the tests change the interpreted trees between calls
-  private static final long NOT_CACHED = 0;
-  private static final String CSV = "nodeId,parentId,label,nodeType,support,gbifId\n0,,,INTERNAL,,\n";
-  private static final String PHYLOGENETICS = InterpretedPhylogenies.PHYLOGENETICS;
-  private static final String METADATA = InterpretedPhylogenies.METADATA_FILENAME;
 
   @TempDir Path baseDirectory;
 
   private DatasetPhylogenyService service;
   private Path datasetDirectory;
-  private Path interpretedDirectory;
 
   @BeforeEach
   public void setUp() throws IOException {
-    Path interpreted = baseDirectory.resolve("interpreted");
-    service =
-        new DatasetPhylogenyService(
-            baseDirectory.toString(),
-            MAX_TREES_PER_FILE,
-            interpreted.toString(),
-            "",
-            NOT_CACHED,
-            API_ROOT_URL);
+    service = new DatasetPhylogenyService(baseDirectory.toString(), MAX_TREES_PER_FILE);
     datasetDirectory = Files.createDirectory(baseDirectory.resolve(DATASET_KEY.toString()));
-    interpretedDirectory = Files.createDirectories(interpreted.resolve(DATASET_KEY.toString()));
 
     try (InputStream in =
         DatasetPhylogenyServiceTest.class.getResourceAsStream("/phylogeny/example_tree.nex")) {
@@ -192,10 +172,7 @@ public class DatasetPhylogenyServiceTest {
 
   @Test
   public void testListDatasetWithoutArchive() {
-    UUID withoutArchive = UUID.randomUUID();
-    assertFalse(service.hasArchive(withoutArchive));
-    assertTrue(service.list(withoutArchive).isEmpty());
-    assertTrue(service.hasArchive(DATASET_KEY));
+    assertTrue(service.list(UUID.randomUUID()).isEmpty());
   }
 
   @Test
@@ -334,284 +311,5 @@ public class DatasetPhylogenyServiceTest {
     assertThrows(
         IOException.class,
         () -> service.getTipNames(DATASET_KEY, "broken.tre", 0, new PagingRequest(0, 20)));
-  }
-
-  @Test
-  public void testOpenInterpretedCsv() throws IOException {
-    writeInterpreted("2", "example_tree.nex", "example_tree.nex", true, 0, 1);
-
-    assertEquals(csv("2", "example_tree.nex", 0), served(DATASET_KEY, "example_tree.nex", 0));
-    assertEquals(csv("2", "example_tree.nex", 1), served(DATASET_KEY, "example_tree.nex", 1));
-    assertNull(served(DATASET_KEY, "example_tree.nex", 2));
-    assertNull(served(DATASET_KEY, "missing.nex", 0));
-    assertNull(served(UUID.randomUUID(), "example_tree.nex", 0));
-  }
-
-  @Test
-  public void testListInterpretedFilesUrls() throws IOException {
-    writeInterpreted("1", "example_tree.nex", "example_tree.nex", true, 0);
-
-    assertEquals(
-        API_ROOT_URL
-            + "experimental/dataset/"
-            + DATASET_KEY
-            + "/phylogeny/example_tree.nex/0/interpreted",
-        listedTree("example_tree.nex").getInterpretedUrl());
-    assertNull(listedTree("tree.nwk").getInterpretedUrl());
-
-    // the cached summaries don't keep the URL
-    Files.delete(trees().resolve("example_tree.nex/0.csv"));
-    assertNull(listedTree("example_tree.nex").getInterpretedUrl());
-  }
-
-  @Test
-  public void testListWithUnreadableInterpretedFolder() throws IOException {
-    writeInterpreted("1", "example_tree.nex", "example_tree.nex", true, 0);
-    // the dataset folder can't be read
-    Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(interpretedDirectory);
-    Files.setPosixFilePermissions(interpretedDirectory, Set.of());
-    try {
-      // listed without the interpreted URL instead of failing
-      assertNull(listedTree("example_tree.nex").getInterpretedUrl());
-      assertNull(served(DATASET_KEY, "example_tree.nex", 0));
-    } finally {
-      Files.setPosixFilePermissions(interpretedDirectory, permissions);
-    }
-  }
-
-  private PhylogenyTree listedTree(String fileName) {
-    return service.list(DATASET_KEY).stream()
-        .filter(f -> f.getFileName().equals(fileName))
-        .findFirst()
-        .orElseThrow()
-        .getTrees()
-        .get(0);
-  }
-
-  @Test
-  public void testTreesInAnAttemptAreNotServed() throws IOException {
-    // the layout before the trees moved to the dataset folder
-    Path dir = Files.createDirectories(interpretedDirectory.resolve("1/" + PHYLOGENETICS + "/tree.nex"));
-    Files.writeString(dir.resolve("0.csv"), CSV);
-    Files.writeString(
-        dir.resolve(METADATA),
-        "{\"fileName\":\"tree.nex\",\"isValid\":true,\"trees\":[{\"index\":0,\"csv\":\"0.csv\"}]}");
-
-    assertNull(served(DATASET_KEY, "tree.nex", 0));
-  }
-
-  @Test
-  public void testAttemptsAreIgnored() throws IOException {
-    writeInterpreted("1", "tree.nex", "tree.nex", true, 0);
-    // a newer attempt, interpreted without trees
-    Files.createDirectories(interpretedDirectory.resolve("2/simple_occurrence"));
-
-    assertEquals(csv("1", "tree.nex", 0), served(DATASET_KEY, "tree.nex", 0));
-  }
-
-  @Test
-  public void testInterpretedFolderIsFoundByFileName() throws IOException {
-    // the folders of files with the same safe name get a number
-    writeInterpreted("1", "my tree.nex", "my_tree.nex", true, 0);
-    writeInterpreted("1", "my_tree.nex", "my_tree.nex_2", true, 0);
-
-    assertEquals(csv("1", "my_tree.nex", 0), served(DATASET_KEY, "my tree.nex", 0));
-    assertEquals(csv("1", "my_tree.nex_2", 0), served(DATASET_KEY, "my_tree.nex", 0));
-  }
-
-  @Test
-  public void testInvalidInterpretedFilesAreSkipped() throws IOException {
-    writeInterpreted("1", "broken.nex", "broken.nex", false);
-    Files.writeString(
-        Files.createDirectories(trees().resolve("garbage")).resolve(METADATA), "not json");
-
-    assertNull(served(DATASET_KEY, "broken.nex", 0));
-  }
-
-  @Test
-  public void testInterpretedCsvOutsideTheFolderIsIgnored() throws IOException {
-    Path dir = Files.createDirectories(trees().resolve("tree.nex"));
-    Files.writeString(baseDirectory.resolve("secret.csv"), CSV);
-    Files.writeString(
-        dir.resolve(METADATA),
-        "{\"fileName\":\"tree.nex\",\"isValid\":true,\"trees\":["
-            + "{\"index\":0,\"csv\":\"../../../../../secret.csv\"},{\"index\":1}]}");
-
-    assertNull(served(DATASET_KEY, "tree.nex", 0));
-    assertNull(served(DATASET_KEY, "tree.nex", 1));
-  }
-
-  @Test
-  public void testInterpretedCsvWithoutIndexIsIgnored() throws IOException {
-    Path dir = Files.createDirectories(trees().resolve("tree.nex"));
-    Files.writeString(dir.resolve("0.csv"), CSV);
-    Files.writeString(
-        dir.resolve(METADATA),
-        "{\"fileName\":\"tree.nex\",\"isValid\":true,\"trees\":[{\"csv\":\"0.csv\"}]}");
-
-    assertNull(served(DATASET_KEY, "tree.nex", 0));
-  }
-
-  @Test
-  public void testInterpretedNotConfigured() throws IOException {
-    writeInterpreted("1", "example_tree.nex", "example_tree.nex", true, 0);
-
-    DatasetPhylogenyService notConfigured =
-        new DatasetPhylogenyService(
-            baseDirectory.toString(), MAX_TREES_PER_FILE, "", "", NOT_CACHED, API_ROOT_URL);
-    assertTrue(notConfigured.openInterpretedCsv(DATASET_KEY, "example_tree.nex", 0).isEmpty());
-  }
-
-  @Test
-  public void testInterpretedTreesAreCached() throws IOException {
-    service = cachedService();
-    writeInterpreted("1", "tree.nex", "tree.nex", true, 0);
-    assertEquals(csv("1", "tree.nex", 0), served(DATASET_KEY, "tree.nex", 0));
-
-    // new trees are served once the cache expires
-    writeInterpreted("2", "new.nex", "new.nex", true, 0);
-    assertNull(served(DATASET_KEY, "new.nex", 0));
-  }
-
-  @Test
-  public void testDeletedCsvIsReadAgain() throws IOException {
-    service = cachedService();
-    writeInterpreted("1", "tree.nex", "tree.nex", true, 0);
-    assertEquals(csv("1", "tree.nex", 0), served(DATASET_KEY, "tree.nex", 0));
-
-    // pipelines replaces the trees, tree.nex isn't published anymore: its cached CSV is gone
-    Files.delete(trees().resolve("tree.nex/0.csv"));
-    writeInterpreted("2", "new.nex", "new.nex", true, 0);
-
-    assertNull(served(DATASET_KEY, "tree.nex", 0));
-    // read again on the next request
-    assertEquals(csv("2", "new.nex", 0), served(DATASET_KEY, "new.nex", 0));
-  }
-
-  @Test
-  public void testFailedReadIsNotCached() throws IOException {
-    service = cachedService();
-    writeInterpreted("1", "tree.nex", "tree.nex", true, 0);
-    // the folder is found, but the trees can't be listed
-    Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(trees());
-    Files.setPosixFilePermissions(trees(), Set.of(PosixFilePermission.OWNER_EXECUTE));
-    try {
-      assertNull(served(DATASET_KEY, "tree.nex", 0));
-    } finally {
-      Files.setPosixFilePermissions(trees(), permissions);
-    }
-
-    assertEquals(csv("1", "tree.nex", 0), served(DATASET_KEY, "tree.nex", 0));
-  }
-
-  @Test
-  public void testMetadataWithoutFileNameIsIgnored() throws IOException {
-    writeInterpreted("1", "tree.nex", "tree.nex", true, 0);
-    Path dir = Files.createDirectories(trees().resolve("unnamed"));
-    Files.writeString(dir.resolve("0.csv"), CSV);
-    Files.writeString(
-        dir.resolve(METADATA), "{\"isValid\":true,\"trees\":[{\"index\":0,\"csv\":\"0.csv\"}]}");
-
-    // it doesn't hide the other trees
-    assertEquals(csv("1", "tree.nex", 0), served(DATASET_KEY, "tree.nex", 0));
-  }
-
-  @Test
-  public void testUnavailableMetadataIsNotCached() throws IOException {
-    assertUnavailableIsNotCached(trees().resolve("tree.nex").resolve(METADATA));
-  }
-
-  @Test
-  public void testUnavailableCsvIsNotCached() throws IOException {
-    assertUnavailableIsNotCached(trees().resolve("tree.nex").resolve("0.csv"));
-  }
-
-  /** A read that fails, e.g. HDFS can't be reached, is read again, not cached as missing */
-  private void assertUnavailableIsNotCached(Path unavailable) throws IOException {
-    Path hdfsSite = baseDirectory.resolve("hdfs-site.xml");
-    Files.writeString(
-        hdfsSite,
-        "<configuration>"
-            + property("fs." + FailingFileSystem.SCHEME + ".impl", FailingFileSystem.class.getName())
-            + property("fs." + FailingFileSystem.SCHEME + ".impl.disable.cache", "true")
-            + "</configuration>");
-    service =
-        new DatasetPhylogenyService(
-            baseDirectory.toString(),
-            MAX_TREES_PER_FILE,
-            FailingFileSystem.SCHEME + "://" + interpretedDirectory.getParent(),
-            hdfsSite.toString(),
-            60,
-            API_ROOT_URL);
-    writeInterpreted("1", "tree.nex", "tree.nex", true, 0);
-
-    FailingFileSystem.failing = unavailable.toString();
-    try {
-      assertNull(served(DATASET_KEY, "tree.nex", 0));
-    } finally {
-      FailingFileSystem.failing = null;
-    }
-    assertEquals(csv("1", "tree.nex", 0), served(DATASET_KEY, "tree.nex", 0));
-  }
-
-  private static String property(String name, String value) {
-    return "<property><name>" + name + "</name><value>" + value + "</value></property>";
-  }
-
-  private DatasetPhylogenyService cachedService() {
-    return new DatasetPhylogenyService(
-        baseDirectory.toString(),
-        MAX_TREES_PER_FILE,
-        interpretedDirectory.getParent().toString(),
-        "",
-        60,
-        API_ROOT_URL);
-  }
-
-  /** The content of the CSV the service serves, null if none */
-  private String served(UUID datasetKey, String fileName, int index) throws IOException {
-    Optional<InputStream> csv = service.openInterpretedCsv(datasetKey, fileName, index);
-    if (csv.isEmpty()) {
-      return null;
-    }
-    try (InputStream in = csv.get()) {
-      return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-    }
-  }
-
-  /** A CSV that says where it was written, so the served one can be told apart */
-  private static String csv(String attempt, String directory, int index) {
-    return CSV + "1,0," + attempt + "/" + directory + "/" + index + ",TIP,,\n";
-  }
-
-  /** The folder of the trees of the dataset, as pipelines writes it */
-  private Path trees() {
-    return interpretedDirectory.resolve(PHYLOGENETICS);
-  }
-
-  /**
-   * Writes the folder of an interpreted tree file as pipelines does, with a CSV per index.
-   */
-  private void writeInterpreted(
-      String attempt, String fileName, String directory, boolean valid, int... indexes)
-      throws IOException {
-    Path dir = Files.createDirectories(trees().resolve(directory));
-    StringBuilder trees = new StringBuilder();
-    for (int index : indexes) {
-      Files.writeString(dir.resolve(index + ".csv"), csv(attempt, directory, index));
-      trees
-          .append(trees.length() > 0 ? "," : "")
-          .append(
-              String.format(
-                  "{\"index\":%d,\"treeName\":\"t%d\",\"csv\":\"%d.csv\",\"tips\":1}",
-                  index, index, index));
-    }
-    Files.writeString(
-        dir.resolve(METADATA),
-        String.format(
-            "{\"datasetKey\":\"%s\",\"attempt\":%s,\"fileName\":\"%s\",\"directory\":\"%s\","
-                + "\"format\":\"NEXUS\",\"isValid\":%s,\"warnings\":[],\"trees\":[%s],"
-                + "\"created\":\"2026-12-01T12:00:00Z\"}",
-            DATASET_KEY, attempt.matches("\\d+") ? attempt : "0", fileName, directory, valid, trees));
   }
 }
