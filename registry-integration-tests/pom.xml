@@ -273,8 +273,7 @@
           <systemPropertyVariables>
             <junit.jupiter.execution.parallel.enabled>false</junit.jupiter.execution.parallel.enabled>
             <spring.profiles.active>test</spring.profiles.active>
-            <testcontainers.reuse.enable>true</testcontainers.reuse.enable>
-            <testcontainers.ryuk.disabled>true</testcontainers.ryuk.disabled>
+            <!-- no container reuse: concurrent builds on the same agent would share the database -->
             <testcontainers.checks.disable>true</testcontainers.checks.disable>
           </systemPropertyVariables>
           <includes>
