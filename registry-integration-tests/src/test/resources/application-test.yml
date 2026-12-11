@@ -150,6 +150,9 @@ validation:
 appkeys:
   file: @appkeys.testfile@
   whitelist: gbif.registry-ws-client-it,gbif.app.it
+  # the IT clients sign as gbif.app.it2 and act as the admin user of the same name
+  adminImpersonation:
+    "[gbif.app.it2]": gbif.app.it2
 
 # d7dddbf4-2cf0-4f39-9b2a-bb099caae36c is the GBIF Backbone Taxonomy
 # comma separated list of UUID
