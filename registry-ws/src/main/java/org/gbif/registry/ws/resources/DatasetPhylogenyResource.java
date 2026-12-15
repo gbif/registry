@@ -22,14 +22,17 @@ import org.gbif.registry.ws.phylogeny.PhylogenyFormat;
 import org.gbif.ws.NotFoundException;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 import org.forester.phylogeny.Phylogeny;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -66,6 +69,8 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 @RequestMapping(value = "experimental/dataset", produces = MediaType.APPLICATION_JSON_VALUE)
 public class DatasetPhylogenyResource {
 
+  private static final MediaType TEXT_CSV = new MediaType("text", "csv", StandardCharsets.UTF_8);
+
   private final DatasetPhylogenyService phylogenyService;
   private final DatasetMapper datasetMapper;
 
@@ -80,7 +85,10 @@ public class DatasetPhylogenyResource {
       summary = "List the phylogenetic trees of a dataset",
       description =
           "Lists the phylogeny files (Nexus, Newick or phyloXML) published in the dataset archive, "
-              + "with a summary of the trees each file contains.",
+              + "with a summary of the trees each file contains and, for the trees interpreted by "
+              + "occurrence processing, the URL of the interpreted tree. A dataset without an "
+              + "archive, e.g. metadata-only or not crawled yet, returns 404, so it can be told "
+              + "apart from an archive without trees.",
       extensions =
           @Extension(
               name = "Order",
@@ -91,6 +99,12 @@ public class DatasetPhylogenyResource {
   @GetMapping("{key}/phylogeny")
   public List<PhylogenyFile> listPhylogenies(@PathVariable("key") UUID datasetKey) {
     checkDatasetExists(datasetKey);
+    // so clients can tell a dataset without trees from one whose trees can't be known
+    if (!phylogenyService.hasArchive(datasetKey)) {
+      throw new NotFoundException(
+          "Archive of dataset " + datasetKey + " not found",
+          URI.create("/experimental/dataset/" + datasetKey + "/phylogeny"));
+    }
     return phylogenyService.list(datasetKey);
   }
 
@@ -265,6 +279,88 @@ public class DatasetPhylogenyResource {
       throw new ResponseStatusException(
           HttpStatus.UNPROCESSABLE_ENTITY, "Invalid phylogeny file " + fileName, e);
     }
+  }
+
+  @Operation(
+      operationId = "getDatasetPhylogenyTreeInterpreted",
+      summary = "Retrieve the interpreted tree of a phylogeny file of a dataset",
+      description =
+          "Returns one tree of a phylogeny file as interpreted by occurrence processing: a CSV "
+              + "with a row per node and its taxonomy. See interpretedUrl in the list of "
+              + "phylogenies.",
+      extensions =
+          @Extension(
+              name = "Order",
+              properties = @ExtensionProperty(name = "Order", value = "0604")))
+  @Docs.DefaultEntityKeyParameter
+  @Parameter(
+      name = "fileName",
+      description = "Name of the phylogeny file, as returned by the list of phylogenies",
+      in = ParameterIn.PATH)
+  @Parameter(
+      name = "index",
+      description = "Position of the tree in the file, starting at 0",
+      in = ParameterIn.PATH)
+  @ApiResponse(
+      responseCode = "200",
+      description = "Interpreted tree",
+      content = @Content(mediaType = "text/csv"))
+  @ApiResponse(
+      responseCode = "422",
+      description = "The phylogeny file can't be parsed, so it isn't interpreted",
+      content = @Content)
+  @Docs.DefaultUnsuccessfulReadResponses
+  @GetMapping(
+      value = "{key}/phylogeny/{fileName}/{index}/interpreted",
+      produces = MediaType.ALL_VALUE)
+  public ResponseEntity<Resource> getInterpretedPhylogenyTree(
+      @PathVariable("key") UUID datasetKey,
+      @PathVariable("fileName") String fileName,
+      @PathVariable("index") int index) {
+    checkDatasetExists(datasetKey);
+    InputStream csv =
+        openInterpretedCsv(datasetKey, fileName, index)
+            .orElseThrow(() -> notInterpreted(datasetKey, fileName, index));
+
+    return ResponseEntity.ok()
+        .contentType(TEXT_CSV)
+        .header(
+            HttpHeaders.CONTENT_DISPOSITION,
+            ContentDisposition.inline()
+                .filename(fileName + "_" + index + ".csv", StandardCharsets.UTF_8)
+                .build()
+                .toString())
+        .body(new InputStreamResource(csv));
+  }
+
+  /**
+   * Opens the CSV before the response is sent, so a CSV deleted since it was found, when pipelines
+   * replaces the trees, is not found rather than an error while sending it.
+   */
+  private Optional<InputStream> openInterpretedCsv(UUID datasetKey, String fileName, int index) {
+    try {
+      return phylogenyService.openInterpretedCsv(datasetKey, fileName, index);
+    } catch (IOException e) {
+      throw new ResponseStatusException(
+          HttpStatus.INTERNAL_SERVER_ERROR, "Error reading interpreted tree " + index, e);
+    }
+  }
+
+  /**
+   * 422 if the file can't be parsed, as for the tree itself: it's never interpreted until it's
+   * fixed. Otherwise 404, e.g. not interpreted yet.
+   */
+  private RuntimeException notInterpreted(UUID datasetKey, String fileName, int index) {
+    Optional<PhylogenyFile> file = phylogenyService.getSummary(datasetKey, fileName);
+    if (file.isPresent() && !file.get().isValid()) {
+      return new ResponseStatusException(
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          "Invalid phylogeny file " + fileName + ": " + file.get().getError());
+    }
+    return new NotFoundException(
+        "Interpreted tree " + index + " of phylogeny " + fileName + " not found for dataset "
+            + datasetKey,
+        phylogenyUri(datasetKey, fileName));
   }
 
   private static URI phylogenyUri(UUID datasetKey, String fileName) {

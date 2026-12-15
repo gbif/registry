@@ -9,3 +9,15 @@ directory:
   appSecret: my-secret
 frequencyInHour: 24
 startTime: "5:34"
+# Optional: listen for changes published by the Directory (DirectoryChangedMessage) and apply them
+# right away. Message body: {"participantId": 123} | {"nodeId": 456} | {} (full sync).
+# Without this section only the scheduled synchronization runs.
+messaging:
+  host: localhost
+  port: 5672
+  virtualHost: /dev
+  username: registry
+  password: blablabla
+queueName: directory-changed-registry
+exchange: directory
+routingKey: directory.changed

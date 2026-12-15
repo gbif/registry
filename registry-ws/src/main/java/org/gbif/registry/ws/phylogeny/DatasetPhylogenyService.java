@@ -18,6 +18,7 @@ import org.gbif.api.model.common.paging.PagingResponse;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -28,6 +29,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -48,6 +50,7 @@ import org.forester.phylogeny.Phylogeny;
 import org.forester.phylogeny.iterators.PhylogenyNodeIterator;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.web.util.UriUtils;
 
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
@@ -57,6 +60,9 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * Finds and reads the phylogenetic trees published in a dataset archive. Archives are read from
  * the directory where the crawler unpacks them: {@code {datasetsDirectory}/{datasetKey}/}.
+ *
+ * <p>Also serves the CSVs of the trees interpreted by occurrence pipelines, see {@link
+ * InterpretedPhylogenies}.
  */
 @Slf4j
 @Service
@@ -82,32 +88,61 @@ public class DatasetPhylogenyService {
   private final Path datasetsDirectory;
   private final int maxTreesPerFile;
 
+  private final InterpretedPhylogenies interpreted;
+
+  // base of the URLs of the interpreted trees, ending in '/'
+  private final String apiRootUrl;
+
   // a modified or replaced file gets a new key, stale entries are evicted by size
   private final Cache<FileVersion, PhylogenyFile> summaries =
       CacheBuilder.newBuilder().maximumSize(SUMMARY_CACHE_SIZE).build();
 
   public DatasetPhylogenyService(
       @Value("${registry.phylogeny.datasetsDirectory}") String datasetsDirectory,
-      @Value("${registry.phylogeny.maxTreesPerFile:100}") int maxTreesPerFile) {
+      @Value("${registry.phylogeny.maxTreesPerFile:100}") int maxTreesPerFile,
+      @Value("${registry.phylogeny.interpretedDirectory:}") String interpretedDirectory,
+      @Value("${registry.phylogeny.hdfsSiteConfig:${pipelines.issues.hdfsSiteConfig:}}")
+          String hdfsSiteConfig,
+      @Value("${registry.phylogeny.interpretedCacheSeconds:60}") long interpretedCacheSeconds,
+      @Value("${api.root.url}") String apiRootUrl) {
     this.datasetsDirectory = Paths.get(datasetsDirectory).toAbsolutePath().normalize();
     this.maxTreesPerFile = maxTreesPerFile;
+    this.interpreted =
+        new InterpretedPhylogenies(interpretedDirectory, hdfsSiteConfig, interpretedCacheSeconds);
+    this.apiRootUrl = apiRootUrl.endsWith("/") ? apiRootUrl : apiRootUrl + "/";
   }
 
-  /** Lists and parses the phylogeny files of a dataset; empty if the dataset has no archive. */
+  /**
+   * Lists and parses the phylogeny files of a dataset, with the URLs of their interpreted trees;
+   * empty if the dataset has no archive.
+   */
   public List<PhylogenyFile> list(UUID datasetKey) {
     Path datasetDirectory = datasetDirectory(datasetKey);
     if (!Files.isDirectory(datasetDirectory)) {
       return new ArrayList<>();
     }
+    Map<String, Map<Integer, org.apache.hadoop.fs.Path>> interpretedFiles =
+        interpreted.list(datasetKey);
     try (Stream<Path> files = Files.list(datasetDirectory)) {
       return files
           .filter(DatasetPhylogenyService::isPhylogenyFile)
           .sorted(Comparator.comparing(p -> p.getFileName().toString()))
           .map(this::summary)
+          .map(file -> withInterpretedUrls(datasetKey, file, interpretedFiles.get(file.getFileName())))
           .toList();
     } catch (IOException e) {
       throw new IllegalStateException("Error listing files of dataset " + datasetKey, e);
     }
+  }
+
+  /** Whether the dataset's archive is unpacked in the datasets directory. */
+  public boolean hasArchive(UUID datasetKey) {
+    return Files.isDirectory(datasetDirectory(datasetKey));
+  }
+
+  /** Summary of a phylogeny file of a dataset, as in the list, if the file exists. */
+  public Optional<PhylogenyFile> getSummary(UUID datasetKey, String fileName) {
+    return getFile(datasetKey, fileName).map(this::summary);
   }
 
   /** Path of a phylogeny file of a dataset, if it exists. */
@@ -172,6 +207,47 @@ public class DatasetPhylogenyService {
     }
     return Optional.of(
         new PagingResponse<>(page, (long) phylogeny.getNumberOfExternalNodes(), names));
+  }
+
+  /**
+   * Opens the CSV of an interpreted tree of a file of a dataset. Empty if it wasn't interpreted, or
+   * the CSV was deleted since it was found, e.g. replaced by a new attempt.
+   */
+  public Optional<InputStream> openInterpretedCsv(UUID datasetKey, String fileName, int index)
+      throws IOException {
+    Map<Integer, org.apache.hadoop.fs.Path> csvs = interpreted.list(datasetKey).get(fileName);
+    if (csvs == null || !csvs.containsKey(index)) {
+      return Optional.empty();
+    }
+    return interpreted.open(datasetKey, csvs.get(index));
+  }
+
+  /** A copy of the file with the URLs of its interpreted trees, the summaries are cached. */
+  private PhylogenyFile withInterpretedUrls(
+      UUID datasetKey, PhylogenyFile file, Map<Integer, ?> csvs) {
+    if (csvs == null) {
+      return file;
+    }
+    return file.withTrees(
+        file.getTrees().stream()
+            .map(
+                tree ->
+                    csvs.containsKey(tree.getIndex())
+                        ? tree.withInterpretedUrl(
+                            interpretedUrl(datasetKey, file.getFileName(), tree.getIndex()))
+                        : tree)
+            .toList());
+  }
+
+  private String interpretedUrl(UUID datasetKey, String fileName, int index) {
+    return apiRootUrl
+        + "experimental/dataset/"
+        + datasetKey
+        + "/phylogeny/"
+        + UriUtils.encodePathSegment(fileName, StandardCharsets.UTF_8)
+        + "/"
+        + index
+        + "/interpreted";
   }
 
   /** Detects the format of a phylogeny file. */

@@ -13,6 +13,9 @@
  */
 package org.gbif.registry.cli.directoryupdate;
 
+import org.gbif.common.messaging.config.MessagingConfiguration;
+
+import java.io.IOException;
 import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.concurrent.ScheduledExecutorService;
@@ -27,10 +30,12 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationContext;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.AdditionalMatchers.or;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @Execution(ExecutionMode.CONCURRENT)
@@ -50,7 +55,7 @@ public class DirectoryUpdateServiceTest {
   }
 
   @Test
-  public void testStartUpAllDefaultParameters() {
+  public void testStartUpAllDefaultParameters() throws Exception {
     // given
     DirectoryUpdateService directoryUpdateService =
         new DirectoryUpdateService(config, contextMock, schedulerMock);
@@ -69,7 +74,7 @@ public class DirectoryUpdateServiceTest {
   }
 
   @Test
-  public void testStartUpCustomStartTimeAndFrequency() {
+  public void testStartUpCustomStartTimeAndFrequency() throws Exception {
     // given
     config.startTime = LocalTime.now().plus(1L, ChronoUnit.MINUTES).toString();
     config.frequencyInHour = 12;
@@ -91,7 +96,27 @@ public class DirectoryUpdateServiceTest {
   }
 
   @Test
-  public void testStartUpStartTimePassed() {
+  public void testListenerFailureDoesNotStartScheduler() {
+    // given: nothing listens on port 1
+    config.messaging = new MessagingConfiguration();
+    config.messaging.host = "localhost";
+    config.messaging.port = 1;
+    config.messaging.virtualHost = "/";
+    config.messaging.username = "guest";
+    config.messaging.password = "guest";
+
+    DirectoryUpdateService directoryUpdateService =
+        new DirectoryUpdateService(config, contextMock, schedulerMock);
+
+    // when
+    assertThrows(IOException.class, directoryUpdateService::startUp);
+
+    // then
+    verifyNoInteractions(schedulerMock);
+  }
+
+  @Test
+  public void testStartUpStartTimePassed() throws Exception {
     // given
     config.startTime = LocalTime.now().minusMinutes(1).toString();
 

@@ -13,9 +13,15 @@
  */
 package org.gbif.registry.cli.directoryupdate;
 
+import org.gbif.common.messaging.DefaultMessageRegistry;
+import org.gbif.common.messaging.MessageListener;
+import org.gbif.common.messaging.api.MessageRegistry;
+import org.gbif.common.messaging.api.messages.DirectoryChangedMessage;
 import org.gbif.registry.cli.common.spring.SpringContextBuilder;
 import org.gbif.registry.service.WithMyBatis;
+import org.gbif.ws.json.JacksonJsonObjectMapperProvider;
 
+import java.io.IOException;
 import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.concurrent.Executors;
@@ -33,8 +39,9 @@ import com.google.common.util.concurrent.AbstractIdleService;
 
 /**
  * Service that will periodically get the list of participants and nodes from the Directory and
- * update the registry data if required. This service will NOT remove nodes that are not available
- * in the Directory.
+ * update the registry data if required. When messaging is configured it also listens for {@link
+ * DirectoryChangedMessage}s so changes made in the Directory are propagated right away. This
+ * service will NOT remove nodes that are not available in the Directory.
  */
 @SuppressWarnings("UnstableApiUsage")
 public class DirectoryUpdateService extends AbstractIdleService {
@@ -53,6 +60,8 @@ public class DirectoryUpdateService extends AbstractIdleService {
   private ScheduledExecutorService scheduler;
   private DirectoryUpdater directoryUpdater;
   private ApplicationContext context;
+  private DirectoryUpdateConfiguration config;
+  private MessageListener listener;
 
   public DirectoryUpdateService(DirectoryUpdateConfiguration config) {
     this(
@@ -70,6 +79,7 @@ public class DirectoryUpdateService extends AbstractIdleService {
       DirectoryUpdateConfiguration config,
       ApplicationContext context,
       ScheduledExecutorService scheduler) {
+    this.config = config;
     this.context = context;
     this.scheduler = scheduler;
     this.directoryUpdater = context.getBean(DirectoryUpdater.class);
@@ -86,7 +96,19 @@ public class DirectoryUpdateService extends AbstractIdleService {
   }
 
   @Override
-  protected void startUp() {
+  protected void startUp() throws IOException {
+    // the listener first: if it fails nothing is running, AbstractIdleService doesn't call
+    // shutDown() after a failed startUp()
+    try {
+      startListener();
+    } catch (IOException | RuntimeException e) {
+      closeListener();
+      throw e;
+    }
+    startScheduler();
+  }
+
+  private void startScheduler() {
     long initialDelay = 0;
     if (startHour != null && startMinute != null) {
       LocalTime t = LocalTime.of(startHour, startMinute);
@@ -101,15 +123,61 @@ public class DirectoryUpdateService extends AbstractIdleService {
     LOG.info("DirectoryUpdateService Starting in {} minute(s)", initialDelay);
 
     scheduler.scheduleAtFixedRate(
-        () -> directoryUpdater.applyUpdates(),
+        this::runScheduledUpdate,
         initialDelay,
         frequencyInHour * (ChronoUnit.HOURS.getDuration().toMinutes()),
         TimeUnit.MINUTES);
   }
 
+  private void runScheduledUpdate() {
+    // an uncaught exception would cancel all the future executions
+    try {
+      directoryUpdater.applyUpdates();
+    } catch (Exception e) {
+      LOG.error("Scheduled Directory update failed", e);
+    }
+  }
+
+  private void startListener() throws IOException {
+    if (config.messaging == null) {
+      LOG.info("No messaging configured, changes from the Directory are only applied on schedule");
+      return;
+    }
+
+    // the exchange and routing key can be overridden in the configuration
+    MessageRegistry messageRegistry = new DefaultMessageRegistry();
+    messageRegistry.register(DirectoryChangedMessage.class, config.exchange, config.routingKey);
+    listener =
+        new MessageListener(
+            config.messaging.getConnectionParameters(),
+            messageRegistry,
+            JacksonJsonObjectMapperProvider.getObjectMapper(),
+            1);
+    // a single thread: updates are serialized anyway by the DirectoryUpdater
+    listener.listen(
+        config.queueName,
+        config.routingKey,
+        config.exchange,
+        1,
+        new DirectoryChangedCallback(directoryUpdater));
+    LOG.info(
+        "Listening for Directory changes on queue {} (exchange {}, routing key {})",
+        config.queueName,
+        config.exchange,
+        config.routingKey);
+  }
+
   @Override
   protected void shutDown() {
+    closeListener();
     scheduler.shutdown();
+  }
+
+  private void closeListener() {
+    if (listener != null) {
+      listener.close();
+      listener = null;
+    }
   }
 
   public ApplicationContext getContext() {

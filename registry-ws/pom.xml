@@ -4,7 +4,7 @@
   <parent>
     <groupId>org.gbif.registry</groupId>
     <artifactId>registry-parent</artifactId>
-    <version>4.2.37-SNAPSHOT</version>
+    <version>4.2.43-SNAPSHOT</version>
   </parent>
   <artifactId>registry-ws</artifactId>
   <name>GBIF Registry Webservices</name>
@@ -310,6 +310,14 @@
     <dependency>
       <groupId>org.biojava.thirdparty</groupId>
       <artifactId>forester</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.cache2k</groupId>
+      <artifactId>cache2k-core</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.cache2k</groupId>
+      <artifactId>cache2k-api</artifactId>
     </dependency>
 
     <!-- Test dependencies -->
