@@ -52,6 +52,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.ValidationException;
@@ -65,6 +67,7 @@ public class CollectionServiceIT extends BaseCollectionEntityServiceIT<Collectio
   private final CollectionDuplicatesService duplicatesService;
   private final InstitutionService institutionService;
   private final GrScicollVocabConceptMapper grScicollVocabConceptMapper;
+  private final TransactionTemplate transactionTemplate;
 
   @Autowired
   public CollectionServiceIT(
@@ -76,7 +79,8 @@ public class CollectionServiceIT extends BaseCollectionEntityServiceIT<Collectio
       InstallationService installationService,
       SimplePrincipalProvider principalProvider,
       CollectionDuplicatesService duplicatesService,
-      GrScicollVocabConceptMapper grScicollVocabConceptMapper) {
+      GrScicollVocabConceptMapper grScicollVocabConceptMapper,
+      PlatformTransactionManager transactionManager) {
     super(
         collectionService,
         datasetService,
@@ -90,6 +94,7 @@ public class CollectionServiceIT extends BaseCollectionEntityServiceIT<Collectio
     this.duplicatesService = duplicatesService;
     this.institutionService = institutionService;
     this.grScicollVocabConceptMapper = grScicollVocabConceptMapper;
+    this.transactionTemplate = new TransactionTemplate(transactionManager);
   }
 
   @BeforeEach
@@ -1304,6 +1309,7 @@ public class CollectionServiceIT extends BaseCollectionEntityServiceIT<Collectio
   public void syncMasterSourceUpdateWithoutGrSciCollRoleTest() {
     Dataset dataset = createDataset();
     UUID collectionKey = collectionService.createFromDataset(dataset.getKey(), "CODE");
+    UUID collectionKey2 = collectionService.createFromDataset(dataset.getKey(), "CODE2");
 
     // a user that can update datasets but has no GRSciColl role, like an IPT
     resetSecurityContext("registry-editor", UserRole.REGISTRY_EDITOR);
@@ -1314,13 +1320,62 @@ public class CollectionServiceIT extends BaseCollectionEntityServiceIT<Collectio
     Collection collection = collectionService.get(collectionKey);
     assertEquals("new title", collection.getName());
     assertEquals("registry-editor", collection.getModifiedBy());
+    // every collection with this master source is synced, not only the first one
+    assertEquals("new title", collectionService.get(collectionKey2).getName());
 
     // the GRSciColl role is only added for the sync
     Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
     assertEquals("registry-editor", authentication.getName());
     assertTrue(
         authentication.getAuthorities().stream()
-            .noneMatch(a -> a.getAuthority().equals(UserRole.GRSCICOLL_ADMIN.name())));
+            .noneMatch(a -> a.getAuthority().equals(UserRole.GRSCICOLL_EDITOR.name())));
+  }
+
+  @Test
+  public void failedMasterSourceSyncDoesNotBreakSourceUpdateTest() {
+    Dataset dataset = createDataset();
+    UUID collectionKey = collectionService.createFromDataset(dataset.getKey(), "CODE");
+
+    // dataset contacts accept any email, collection contacts don't, so the sync will fail
+    org.gbif.api.model.registry.Contact datasetContact = new org.gbif.api.model.registry.Contact();
+    datasetContact.setFirstName("firstName");
+    datasetContact.setEmail(Collections.singletonList("not-an-email"));
+    datasetService.addContact(dataset.getKey(), datasetContact);
+
+    resetSecurityContext("registry-editor", UserRole.REGISTRY_EDITOR);
+
+    // inside a transaction, like a web request, so the failing sync is rolled back on its own
+    dataset.setTitle("new title");
+    assertDoesNotThrow(
+        () -> transactionTemplate.executeWithoutResult(status -> datasetService.update(dataset)));
+
+    assertEquals("new title", datasetService.get(dataset.getKey()).getTitle());
+    assertEquals("title", collectionService.get(collectionKey).getName());
+  }
+
+  @Test
+  public void rolledBackSourceChangeRollsBackMasterSourceSyncTest() {
+    Dataset dataset = createDataset();
+    UUID collectionKey = collectionService.createFromDataset(dataset.getKey(), "CODE");
+    resetSecurityContext("registry-editor", UserRole.REGISTRY_EDITOR);
+
+    transactionTemplate.executeWithoutResult(
+        status -> {
+          dataset.setTitle("rolled back title");
+          datasetService.update(dataset);
+          status.setRollbackOnly();
+        });
+    assertEquals("title", collectionService.get(collectionKey).getName());
+
+    transactionTemplate.executeWithoutResult(
+        status -> {
+          datasetService.delete(dataset.getKey());
+          status.setRollbackOnly();
+        });
+    Collection collection = collectionService.get(collectionKey);
+    assertEquals(Source.DATASET, collection.getMasterSourceMetadata().getSource());
+    assertEquals(dataset.getKey().toString(), collection.getMasterSourceMetadata().getSourceId());
+    assertTrue(collectionService.listComments(collectionKey).isEmpty());
   }
 
   @Test

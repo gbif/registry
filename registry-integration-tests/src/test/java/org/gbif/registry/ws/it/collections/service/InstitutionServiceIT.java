@@ -853,6 +853,24 @@ public class InstitutionServiceIT extends BaseCollectionEntityServiceIT<Institut
   }
 
   @Test
+  public void syncMasterSourceOrganizationWithoutGrSciCollRoleTest() {
+    Organization organization = createOrganization();
+    UUID institutionKey =
+        institutionService.createFromOrganization(organization.getKey(), "CODE");
+
+    // a user that can update organizations but has no GRSciColl role
+    resetSecurityContext("registry-editor", UserRole.REGISTRY_EDITOR);
+
+    Organization toUpdate = organizationService.get(organization.getKey());
+    toUpdate.setTitle("new org title");
+    organizationService.update(toUpdate);
+
+    Institution institution = institutionService.get(institutionKey);
+    assertEquals("new org title", institution.getName());
+    assertEquals("registry-editor", institution.getModifiedBy());
+  }
+
+  @Test
   public void createFromOrganizationTest() {
     Organization organization = createOrganization();
 

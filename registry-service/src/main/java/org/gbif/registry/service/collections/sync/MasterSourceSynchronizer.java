@@ -52,6 +52,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.google.common.base.Throwables;
@@ -69,9 +71,12 @@ import static org.gbif.registry.security.UserRoles.GRSCICOLL_EDITOR_ROLE;
  * <p>Changes and deletions of a source are triggered by registry events, so they come with the
  * authentication of the request that changed the source (e.g. an IPT), which usually has no
  * GRSciColl role. These syncs therefore run with the GRSciColl editor role added to the caller's
- * authentication (keeping the caller's name for auditing) and each in its own transaction, so a
- * failing sync is logged and never breaks the change of the source. They still run while the
- * source change holds its row lock, so syncs of the same source happen in order.
+ * authentication (keeping the caller's name for auditing).
+ *
+ * <p>Each sync runs in a nested transaction (a savepoint of the source change's transaction): a
+ * failing sync is rolled back on its own and logged, without breaking the source change, and a
+ * source change that rolls back also rolls back its syncs. When the source change is
+ * transactional, its row lock also keeps the syncs of the same source in order.
  */
 @Slf4j
 @Component
@@ -110,8 +115,9 @@ public class MasterSourceSynchronizer {
     this.emailSender = emailSender;
     this.conceptClient = conceptClient;
     this.transactionTemplate = new TransactionTemplate(transactionManager);
-    // each sync runs in its own transaction so a failure doesn't roll back the source change
-    this.transactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    // a savepoint in the source change's transaction: a failing sync is rolled back on its own,
+    // and the sync is rolled back too if the source change is
+    this.transactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
     eventManager.register(this);
   }
 
@@ -300,7 +306,7 @@ public class MasterSourceSynchronizer {
   }
 
   /**
-   * Runs a sync action in its own transaction, with the GRSciColl editor role added to the current
+   * Runs a sync action in a nested transaction, with the GRSciColl editor role added to the current
    * authentication. Errors are logged and not propagated so they don't affect the caller.
    *
    * @return true if the sync was successful
@@ -344,7 +350,39 @@ public class MasterSourceSynchronizer {
       UUID masterSourceEntityKey,
       String masterSourceName,
       String masterSourceType) {
-    // send email
+    // only send the email once the deletion is committed
+    if (TransactionSynchronizationManager.isSynchronizationActive()) {
+      TransactionSynchronizationManager.registerSynchronization(
+          new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+              doSendEmail(
+                  entityKey,
+                  name,
+                  collectionEntityType,
+                  masterSourceEntityKey,
+                  masterSourceName,
+                  masterSourceType);
+            }
+          });
+    } else {
+      doSendEmail(
+          entityKey,
+          name,
+          collectionEntityType,
+          masterSourceEntityKey,
+          masterSourceName,
+          masterSourceType);
+    }
+  }
+
+  private void doSendEmail(
+      UUID entityKey,
+      String name,
+      CollectionEntityType collectionEntityType,
+      UUID masterSourceEntityKey,
+      String masterSourceName,
+      String masterSourceType) {
     try {
       BaseEmailModel emailModel =
           emailManager.generateMasterSourceDeletedEmailModel(
