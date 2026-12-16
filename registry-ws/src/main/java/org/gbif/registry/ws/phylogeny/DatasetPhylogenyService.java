@@ -47,6 +47,8 @@ import org.forester.io.parsers.nexus.NexusPhylogeniesParser;
 import org.forester.io.parsers.phyloxml.PhyloXmlParser;
 import org.forester.io.parsers.util.ParserUtils;
 import org.forester.phylogeny.Phylogeny;
+import org.forester.phylogeny.PhylogenyNode;
+import org.forester.phylogeny.data.PhylogenyDataUtil;
 import org.forester.phylogeny.iterators.PhylogenyNodeIterator;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -399,13 +401,15 @@ public class DatasetPhylogenyService {
     List<Phylogeny> phylogenies = new ArrayList<>();
     if (parser instanceof IteratingPhylogenyParser iterating) {
       while (phylogenies.size() < maxTrees && iterating.hasNext()) {
-        phylogenies.add(iterating.next());
+        phylogenies.add(restoreBranchLengths(parser, iterating.next()));
       }
       return phylogenies;
     }
     Phylogeny[] parsed = parser.parse();
     if (parsed != null) {
-      phylogenies.addAll(Arrays.asList(parsed).subList(0, Math.min(parsed.length, maxTrees)));
+      Arrays.asList(parsed).subList(0, Math.min(parsed.length, maxTrees)).stream()
+          .map(tree -> restoreBranchLengths(parser, tree))
+          .forEach(phylogenies::add);
     }
     return phylogenies;
   }
@@ -426,12 +430,74 @@ public class DatasetPhylogenyService {
         }
         iterating.next();
       }
-      return iterating.hasNext() ? Optional.ofNullable(iterating.next()) : Optional.empty();
+      return iterating.hasNext()
+          ? Optional.ofNullable(restoreBranchLengths(parser, iterating.next()))
+          : Optional.empty();
     }
     Phylogeny[] parsed = parser.parse();
     return parsed != null && index < parsed.length
-        ? Optional.ofNullable(parsed[index])
+        ? Optional.ofNullable(restoreBranchLengths(parser, parsed[index]))
         : Optional.empty();
+  }
+
+  /**
+   * Undoes forester's guess that the branch lengths of a Newick or Nexus tree are bootstrap
+   * values. Its NHXParser, also used for the trees of Nexus files, guesses so when every tip has
+   * the same branch length of 10 or more, e.g. {@code (A:50,B:50);}, and then moves the length of
+   * every node to a bootstrap confidence and leaves the node without length. The guess can't be
+   * switched off (the constant GUESS_IF_SUPPORT_VALUES), so the lengths are moved back. phyloXML
+   * trees are left as they are, their parser doesn't guess and their confidences are real.
+   *
+   * <p>Pipelines has a copy of this and {@link #isBranchLengthsMovedToConfidences}, in
+   * PhylogeneticTreeReader (gbif/pipelines, sdks/core), so it reads the same trees. Change both,
+   * and their tests.
+   */
+  static Phylogeny restoreBranchLengths(PhylogenyParser parser, Phylogeny tree) {
+    if (parser instanceof PhyloXmlParser
+        || tree == null
+        || !isBranchLengthsMovedToConfidences(tree)) {
+      return tree;
+    }
+    for (PhylogenyNodeIterator it = tree.iteratorPreorder(); it.hasNext(); ) {
+      PhylogenyNode node = it.next();
+      if (node.getBranchData().isHasConfidences()) {
+        // the root had no length, it gets a confidence without value
+        double length = node.getBranchData().getConfidence(0).getValue();
+        if (length != PhylogenyDataUtil.BRANCH_LENGTH_DEFAULT) {
+          node.setDistanceToParent(length);
+        }
+        node.getBranchData().getConfidences().clear();
+      }
+    }
+    return tree;
+  }
+
+  /**
+   * Whether forester moved the branch lengths to confidences: no node has a length, every node has a
+   * confidence, and the tips, at least two, have the same one of 10 or more. NHX bootstrap tags
+   * (B=) on the tips alone don't look like that, the root has no confidence then.
+   */
+  private static boolean isBranchLengthsMovedToConfidences(Phylogeny tree) {
+    Double tipValue = null;
+    int tips = 0;
+    for (PhylogenyNodeIterator it = tree.iteratorPreorder(); it.hasNext(); ) {
+      PhylogenyNode node = it.next();
+      // forester gives every node a confidence, -1024 to those without length
+      if (node.getDistanceToParent() != PhylogenyDataUtil.BRANCH_LENGTH_DEFAULT
+          || !node.getBranchData().isHasConfidences()) {
+        return false;
+      }
+      if (!node.isExternal()) {
+        continue;
+      }
+      double value = node.getBranchData().getConfidence(0).getValue();
+      if (value < 10 || (tipValue != null && value != tipValue)) {
+        return false;
+      }
+      tipValue = value;
+      tips++;
+    }
+    return tips >= 2;
   }
 
   private static PhylogenyTree toTree(int index, Phylogeny phylogeny) {

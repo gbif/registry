@@ -38,6 +38,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 
 import org.forester.io.parsers.phyloxml.PhyloXmlParser;
 import org.forester.phylogeny.Phylogeny;
+import org.forester.phylogeny.data.PhylogenyDataUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -292,6 +293,48 @@ public class DatasetPhylogenyServiceTest {
     // trees after the listing limit can be retrieved
     assertEquals("t2", service.getTree(DATASET_KEY, "posterior.trees", 2).orElseThrow().getName());
     assertTrue(service.getTree(DATASET_KEY, "posterior.trees", 3).isEmpty());
+  }
+
+  /**
+   * Forester takes the branch lengths for bootstrap values when every tip has the same length of 10
+   * or more, and moves them all, also the internal ones. They are moved back.
+   */
+  @Test
+  public void testBranchLengthsTakenForBootstrapValues() throws Exception {
+    Files.writeString(datasetDirectory.resolve("dated.nwk"), "((A:10,B:10):3,C:10);");
+    Files.writeString(
+        datasetDirectory.resolve("dated.nex"),
+        "#NEXUS\nBEGIN TREES;\n  TREE dated = ((A:10,B:10):3,C:10);\nEND;\n");
+
+    for (String fileName : List.of("dated.nwk", "dated.nex")) {
+      PhylogenyTree summary =
+          service.list(DATASET_KEY).stream()
+              .filter(f -> f.getFileName().equals(fileName))
+              .findFirst()
+              .orElseThrow()
+              .getTrees()
+              .get(0);
+      assertEquals(13.0, summary.getHeight(), fileName);
+
+      Phylogeny tree = service.getTree(DATASET_KEY, fileName, 0).orElseThrow();
+      assertEquals("((A:10.0,B:10.0):3.0,C:10.0);", PhylogenyFormat.NEWICK.write(tree), fileName);
+    }
+
+    // NHX bootstrap tags on the tips look like moved lengths, but the root has no confidence
+    Files.writeString(datasetDirectory.resolve("nhx.nwk"), "(A[&&NHX:B=50],B[&&NHX:B=50]);");
+    assertEquals(
+        PhylogenyDataUtil.BRANCH_LENGTH_DEFAULT,
+        service
+            .getTree(DATASET_KEY, "nhx.nwk", 0)
+            .orElseThrow()
+            .getFirstExternalNode()
+            .getDistanceToParent());
+
+    // not guessed: lengths under 10
+    Files.writeString(datasetDirectory.resolve("short.nwk"), "(A:5,B:5);");
+    assertEquals(
+        "(A:5.0,B:5.0);",
+        PhylogenyFormat.NEWICK.write(service.getTree(DATASET_KEY, "short.nwk", 0).orElseThrow()));
   }
 
   /** A complete phyloXML document, readable by a phyloXML parser. */
