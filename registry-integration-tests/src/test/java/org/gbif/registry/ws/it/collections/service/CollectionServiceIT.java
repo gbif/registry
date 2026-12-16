@@ -50,6 +50,8 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.ValidationException;
@@ -1296,6 +1298,50 @@ public class CollectionServiceIT extends BaseCollectionEntityServiceIT<Collectio
                         && i.getIdentifier().equals(dataset.getDoi().getDoiName())));
 
     assertEquals(1, collection.getContactPersons().size());
+  }
+
+  @Test
+  public void syncMasterSourceUpdateWithoutGrSciCollRoleTest() {
+    Dataset dataset = createDataset();
+    UUID collectionKey = collectionService.createFromDataset(dataset.getKey(), "CODE");
+
+    // a user that can update datasets but has no GRSciColl role, like an IPT
+    resetSecurityContext("registry-editor", UserRole.REGISTRY_EDITOR);
+
+    dataset.setTitle("new title");
+    datasetService.update(dataset);
+
+    Collection collection = collectionService.get(collectionKey);
+    assertEquals("new title", collection.getName());
+    assertEquals("registry-editor", collection.getModifiedBy());
+
+    // the GRSciColl role is only added for the sync
+    Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+    assertEquals("registry-editor", authentication.getName());
+    assertTrue(
+        authentication.getAuthorities().stream()
+            .noneMatch(a -> a.getAuthority().equals(UserRole.GRSCICOLL_ADMIN.name())));
+  }
+
+  @Test
+  public void syncMasterSourceDeletionWithoutGrSciCollRoleTest() {
+    Dataset dataset = createDataset();
+    UUID collectionKey = collectionService.createFromDataset(dataset.getKey(), "CODE");
+
+    // a user that can delete datasets but has no GRSciColl role, like an IPT
+    resetSecurityContext("registry-editor", UserRole.REGISTRY_EDITOR);
+
+    datasetService.delete(dataset.getKey());
+
+    Collection collection = collectionService.get(collectionKey);
+    assertNull(collection.getMasterSourceMetadata());
+    assertEquals(MasterSourceType.GRSCICOLL, collection.getMasterSource());
+
+    List<org.gbif.api.model.registry.Comment> comments =
+        collectionService.listComments(collectionKey);
+    assertEquals(1, comments.size());
+    assertTrue(comments.get(0).getContent().contains(dataset.getKey().toString()));
+    assertEquals("registry-editor", comments.get(0).getCreatedBy());
   }
 
   @Test
