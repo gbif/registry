@@ -52,8 +52,6 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.google.common.base.Throwables;
@@ -63,16 +61,17 @@ import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
 
 import static com.google.common.base.Preconditions.checkArgument;
-import static org.gbif.registry.security.UserRoles.GRSCICOLL_ADMIN_ROLE;
+import static org.gbif.registry.security.UserRoles.GRSCICOLL_EDITOR_ROLE;
 
 /**
  * Keeps GRSciColl entities in sync with their master source (dataset or organization).
  *
  * <p>Changes and deletions of a source are triggered by registry events, so they come with the
  * authentication of the request that changed the source (e.g. an IPT), which usually has no
- * GRSciColl role. These syncs therefore run after the source change is committed, each in its own
- * transaction and with the GRSciColl admin role added to the caller's authentication (keeping the
- * caller's name for auditing). A failing sync is logged and never breaks the change of the source.
+ * GRSciColl role. These syncs therefore run with the GRSciColl editor role added to the caller's
+ * authentication (keeping the caller's name for auditing) and each in its own transaction, so a
+ * failing sync is logged and never breaks the change of the source. They still run while the
+ * source change holds its row lock, so syncs of the same source happen in order.
  */
 @Slf4j
 @Component
@@ -111,20 +110,13 @@ public class MasterSourceSynchronizer {
     this.emailSender = emailSender;
     this.conceptClient = conceptClient;
     this.transactionTemplate = new TransactionTemplate(transactionManager);
-    // syncs run after the caller's transaction committed, so each one needs its own
+    // each sync runs in its own transaction so a failure doesn't roll back the source change
     this.transactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     eventManager.register(this);
   }
 
   @Subscribe
   public <T> void syncMasterSourceChange(UpdateEvent<T> event) {
-    if (Dataset.class.isAssignableFrom(event.getObjectClass())
-        || Organization.class.isAssignableFrom(event.getObjectClass())) {
-      afterCommit(() -> doSyncMasterSourceChange(event));
-    }
-  }
-
-  private <T> void doSyncMasterSourceChange(UpdateEvent<T> event) {
     if (Dataset.class.isAssignableFrom(event.getObjectClass())) {
       Dataset updatedDataset = (Dataset) event.getNewObject();
 
@@ -214,13 +206,6 @@ public class MasterSourceSynchronizer {
 
   @Subscribe
   public <T> void syncDeletedMasterSource(DeleteEvent<T> event) {
-    if (Dataset.class.isAssignableFrom(event.getObjectClass())
-        || Organization.class.isAssignableFrom(event.getObjectClass())) {
-      afterCommit(() -> doSyncDeletedMasterSource(event));
-    }
-  }
-
-  private <T> void doSyncDeletedMasterSource(DeleteEvent<T> event) {
     if (Dataset.class.isAssignableFrom(event.getObjectClass())) {
       Dataset dataset = (Dataset) event.getOldObject();
 
@@ -315,35 +300,7 @@ public class MasterSourceSynchronizer {
   }
 
   /**
-   * Runs the sync once the current transaction is committed, so it sees the committed source and
-   * nothing is synced if the source change is rolled back. Runs straight away if there is no
-   * transaction.
-   */
-  private void afterCommit(Runnable sync) {
-    Runnable safeSync =
-        () -> {
-          try {
-            sync.run();
-          } catch (Exception e) {
-            log.error("Master source sync failed", e);
-          }
-        };
-
-    if (TransactionSynchronizationManager.isSynchronizationActive()) {
-      TransactionSynchronizationManager.registerSynchronization(
-          new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-              safeSync.run();
-            }
-          });
-    } else {
-      safeSync.run();
-    }
-  }
-
-  /**
-   * Runs a sync action in its own transaction, with the GRSciColl admin role added to the current
+   * Runs a sync action in its own transaction, with the GRSciColl editor role added to the current
    * authentication. Errors are logged and not propagated so they don't affect the caller.
    *
    * @return true if the sync was successful
@@ -372,7 +329,7 @@ public class MasterSourceSynchronizer {
       principal = original.getName();
       authorities.addAll(original.getAuthorities());
     }
-    authorities.add(new SimpleGrantedAuthority(GRSCICOLL_ADMIN_ROLE));
+    authorities.add(new SimpleGrantedAuthority(GRSCICOLL_EDITOR_ROLE));
 
     SecurityContext syncContext = SecurityContextHolder.createEmptyContext();
     syncContext.setAuthentication(
