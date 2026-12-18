@@ -38,11 +38,23 @@ import org.gbif.registry.service.collections.converters.CollectionConverter;
 import org.gbif.registry.service.collections.converters.InstitutionConverter;
 import org.gbif.vocabulary.client.ConceptClient;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.google.common.base.Throwables;
 import com.google.common.eventbus.Subscribe;
@@ -51,10 +63,26 @@ import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
 
 import static com.google.common.base.Preconditions.checkArgument;
+import static org.gbif.registry.security.UserRoles.GRSCICOLL_EDITOR_ROLE;
 
+/**
+ * Keeps GRSciColl entities in sync with their master source (dataset or organization).
+ *
+ * <p>Changes and deletions of a source are triggered by registry events, so they come with the
+ * authentication of the request that changed the source (e.g. an IPT), which usually has no
+ * GRSciColl role. These syncs therefore run with the GRSciColl editor role added to the caller's
+ * authentication (keeping the caller's name for auditing).
+ *
+ * <p>Each sync runs in a nested transaction (a savepoint of the source change's transaction): a
+ * failing sync is rolled back on its own and logged, without breaking the source change, and a
+ * source change that rolls back also rolls back its syncs. When the source change is
+ * transactional, its row lock also keeps the syncs of the same source in order.
+ */
 @Slf4j
 @Component
 public class MasterSourceSynchronizer {
+
+  static final String SYNC_PRINCIPAL = "registry-master-source-sync";
 
   private final CollectionService collectionService;
   private final InstitutionService institutionService;
@@ -64,6 +92,7 @@ public class MasterSourceSynchronizer {
   private final CollectionsEmailManager emailManager;
   private final EmailSender emailSender;
   private final ConceptClient conceptClient;
+  private final TransactionTemplate transactionTemplate;
 
   @Autowired
   public MasterSourceSynchronizer(
@@ -75,7 +104,8 @@ public class MasterSourceSynchronizer {
       CollectionsEmailManager emailManager,
       EmailSender emailSender,
       EventManager eventManager,
-      ConceptClient conceptClient) {
+      ConceptClient conceptClient,
+      PlatformTransactionManager transactionManager) {
     this.collectionService = collectionService;
     this.institutionService = institutionService;
     this.organizationService = organizationService;
@@ -84,6 +114,10 @@ public class MasterSourceSynchronizer {
     this.emailManager = emailManager;
     this.emailSender = emailSender;
     this.conceptClient = conceptClient;
+    this.transactionTemplate = new TransactionTemplate(transactionManager);
+    // a savepoint in the source change's transaction: a failing sync is rolled back on its own,
+    // and the sync is rolled back too if the source change is
+    this.transactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
     eventManager.register(this);
   }
 
@@ -102,18 +136,21 @@ public class MasterSourceSynchronizer {
       }
 
       collectionFound.forEach(
-          collection -> {
-            log.info(
-                "Updating collection {} with changes from dataset {}",
-                collection.getKey(),
-                updatedDataset.getKey());
+          collection ->
+              runSync(
+                  "collection " + collection.getKey() + " from dataset " + updatedDataset.getKey(),
+                  () -> {
+                    log.info(
+                        "Updating collection {} with changes from dataset {}",
+                        collection.getKey(),
+                        updatedDataset.getKey());
 
-            // update the collection
-            Organization publishingOrganization =
-                organizationService.get(updatedDataset.getPublishingOrganizationKey());
+                    // update the collection
+                    Organization publishingOrganization =
+                        organizationService.get(updatedDataset.getPublishingOrganizationKey());
 
-            updateCollection(updatedDataset, publishingOrganization, collectionFound.get(0));
-          });
+                    updateCollection(updatedDataset, publishingOrganization, collection);
+                  }));
 
     } else if (Organization.class.isAssignableFrom(event.getObjectClass())) {
       Organization updatedOrganization = (Organization) event.getNewObject();
@@ -131,13 +168,19 @@ public class MasterSourceSynchronizer {
 
       // update the institutions
       institutionFound.forEach(
-          institution -> {
-            log.info(
-                "Updating institution {} with changes from organization {}",
-                institution.getKey(),
-                updatedOrganization.getKey());
-            updateInstitution(updatedOrganization, institutionFound.get(0));
-          });
+          institution ->
+              runSync(
+                  "institution "
+                      + institution.getKey()
+                      + " from organization "
+                      + updatedOrganization.getKey(),
+                  () -> {
+                    log.info(
+                        "Updating institution {} with changes from organization {}",
+                        institution.getKey(),
+                        updatedOrganization.getKey());
+                    updateInstitution(updatedOrganization, institution);
+                  }));
 
       // find if there are collections whose master source is a dataset with this organization as
       // publisher since the collections get some info from the publishing organization
@@ -146,18 +189,24 @@ public class MasterSourceSynchronizer {
 
       // update the collections found
       collectionsFound.forEach(
-          dto -> {
-            log.info(
-                "Updating collection {} with changes from organization {} and dataset {} as source",
-                dto.getCollectionKey(),
-                updatedOrganization.getKey(),
-                dto.getDatasetKey());
+          dto ->
+              runSync(
+                  "collection "
+                      + dto.getCollectionKey()
+                      + " from organization "
+                      + updatedOrganization.getKey(),
+                  () -> {
+                    log.info(
+                        "Updating collection {} with changes from organization {} and dataset {} as source",
+                        dto.getCollectionKey(),
+                        updatedOrganization.getKey(),
+                        dto.getDatasetKey());
 
-            Dataset dataset = registryDatasetService.get(dto.getDatasetKey());
-            Collection collection = collectionService.get(dto.getCollectionKey());
+                    Dataset dataset = registryDatasetService.get(dto.getDatasetKey());
+                    Collection collection = collectionService.get(dto.getCollectionKey());
 
-            updateCollection(dataset, updatedOrganization, collection);
-          });
+                    updateCollection(dataset, updatedOrganization, collection);
+                  }));
     }
   }
 
@@ -177,15 +226,27 @@ public class MasterSourceSynchronizer {
                 dataset.getKey(),
                 collection.getKey());
 
-            // remove the metadata
-            collectionService.deleteMasterSourceMetadata(collection.getKey());
+            boolean synced =
+                runSync(
+                    "deleted master source dataset "
+                        + dataset.getKey()
+                        + " of collection "
+                        + collection.getKey(),
+                    () -> {
+                      // remove the metadata
+                      collectionService.deleteMasterSourceMetadata(collection.getKey());
 
-            // create comment
-            Comment comment = new Comment();
-            comment.setContent(
-                "The master source of this collection used to be a dataset that was deleted: "
-                    + dataset.getKey().toString());
-            collectionService.addComment(collection.getKey(), comment);
+                      // create comment
+                      Comment comment = new Comment();
+                      comment.setContent(
+                          "The master source of this collection used to be a dataset that was deleted: "
+                              + dataset.getKey().toString());
+                      collectionService.addComment(collection.getKey(), comment);
+                    });
+
+            if (!synced) {
+              return;
+            }
 
             sendEmail(
                 collection.getKey(),
@@ -210,15 +271,27 @@ public class MasterSourceSynchronizer {
                 organization.getKey(),
                 institution.getKey());
 
-            // remove the metadata
-            institutionService.deleteMasterSourceMetadata(institution.getKey());
+            boolean synced =
+                runSync(
+                    "deleted master source organization "
+                        + organization.getKey()
+                        + " of institution "
+                        + institution.getKey(),
+                    () -> {
+                      // remove the metadata
+                      institutionService.deleteMasterSourceMetadata(institution.getKey());
 
-            // create comment
-            Comment comment = new Comment();
-            comment.setContent(
-                "The master source of this institution used to be an organization that was deleted: "
-                    + organization.getKey().toString());
-            institutionService.addComment(institution.getKey(), comment);
+                      // create comment
+                      Comment comment = new Comment();
+                      comment.setContent(
+                          "The master source of this institution used to be an organization that was deleted: "
+                              + organization.getKey().toString());
+                      institutionService.addComment(institution.getKey(), comment);
+                    });
+
+            if (!synced) {
+              return;
+            }
 
             // send email
             sendEmail(
@@ -232,6 +305,44 @@ public class MasterSourceSynchronizer {
     }
   }
 
+  /**
+   * Runs a sync action in a nested transaction, with the GRSciColl editor role added to the current
+   * authentication. Errors are logged and not propagated so they don't affect the caller.
+   *
+   * @return true if the sync was successful
+   */
+  private boolean runSync(String description, Runnable syncAction) {
+    SecurityContext originalContext = SecurityContextHolder.getContext();
+    try {
+      SecurityContextHolder.setContext(createSyncSecurityContext(originalContext));
+      transactionTemplate.executeWithoutResult(status -> syncAction.run());
+      return true;
+    } catch (Exception e) {
+      log.error("Master source sync failed for {}", description, e);
+      return false;
+    } finally {
+      SecurityContextHolder.setContext(originalContext);
+    }
+  }
+
+  private static SecurityContext createSyncSecurityContext(SecurityContext originalContext) {
+    Authentication original = originalContext.getAuthentication();
+
+    String principal = SYNC_PRINCIPAL;
+    List<GrantedAuthority> authorities = new ArrayList<>();
+    if (original != null && original.getName() != null) {
+      // keep the name of who triggered the change for auditing
+      principal = original.getName();
+      authorities.addAll(original.getAuthorities());
+    }
+    authorities.add(new SimpleGrantedAuthority(GRSCICOLL_EDITOR_ROLE));
+
+    SecurityContext syncContext = SecurityContextHolder.createEmptyContext();
+    syncContext.setAuthentication(
+        new UsernamePasswordAuthenticationToken(principal, null, authorities));
+    return syncContext;
+  }
+
   private void sendEmail(
       UUID entityKey,
       String name,
@@ -239,7 +350,39 @@ public class MasterSourceSynchronizer {
       UUID masterSourceEntityKey,
       String masterSourceName,
       String masterSourceType) {
-    // send email
+    // only send the email once the deletion is committed
+    if (TransactionSynchronizationManager.isSynchronizationActive()) {
+      TransactionSynchronizationManager.registerSynchronization(
+          new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+              doSendEmail(
+                  entityKey,
+                  name,
+                  collectionEntityType,
+                  masterSourceEntityKey,
+                  masterSourceName,
+                  masterSourceType);
+            }
+          });
+    } else {
+      doSendEmail(
+          entityKey,
+          name,
+          collectionEntityType,
+          masterSourceEntityKey,
+          masterSourceName,
+          masterSourceType);
+    }
+  }
+
+  private void doSendEmail(
+      UUID entityKey,
+      String name,
+      CollectionEntityType collectionEntityType,
+      UUID masterSourceEntityKey,
+      String masterSourceName,
+      String masterSourceType) {
     try {
       BaseEmailModel emailModel =
           emailManager.generateMasterSourceDeletedEmailModel(
