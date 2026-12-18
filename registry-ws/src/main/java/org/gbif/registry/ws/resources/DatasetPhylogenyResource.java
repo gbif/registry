@@ -17,6 +17,7 @@ import org.gbif.api.model.common.paging.Pageable;
 import org.gbif.api.model.common.paging.PagingResponse;
 import org.gbif.registry.persistence.mapper.DatasetMapper;
 import org.gbif.registry.ws.phylogeny.DatasetPhylogenyService;
+import org.gbif.registry.ws.phylogeny.InterpretedTreeFormat;
 import org.gbif.registry.ws.phylogeny.PhylogenyFile;
 import org.gbif.registry.ws.phylogeny.PhylogenyFormat;
 import org.gbif.ws.NotFoundException;
@@ -287,7 +288,12 @@ public class DatasetPhylogenyResource {
       description =
           "Returns one tree of a phylogeny file as interpreted by occurrence processing: a CSV "
               + "with a row per node and its taxonomy. See interpretedUrl in the list of "
-              + "phylogenies.",
+              + "phylogenies. The simplified CSV (default) only has nodeId, taxonKey, "
+              + "scientificName, gbifId and matchIssues, for clients that read the tree file: "
+              + "nodeId numbers its nodes in preorder. The full CSV also has parentId, label, "
+              + "branchLength and support, so the tree can be drawn from it. A node with a "
+              + "label or an occurrence but no taxonKey matched no taxon. Always sent gzipped "
+              + "(Content-Encoding: gzip), e.g. use curl --compressed.",
       extensions =
           @Extension(
               name = "Order",
@@ -301,33 +307,42 @@ public class DatasetPhylogenyResource {
       name = "index",
       description = "Position of the tree in the file, starting at 0",
       in = ParameterIn.PATH)
+  @Parameter(
+      name = "format",
+      description = "Columns of the CSV: SIMPLIFIED (default) or FULL",
+      schema = @Schema(implementation = InterpretedTreeFormat.class),
+      in = ParameterIn.QUERY)
   @ApiResponse(
       responseCode = "200",
       description = "Interpreted tree",
       content = @Content(mediaType = "text/csv"))
+  @ApiResponse(responseCode = "400", description = "Unknown format", content = @Content)
   @ApiResponse(
       responseCode = "422",
       description = "The phylogeny file can't be parsed, so it isn't interpreted",
       content = @Content)
   @Docs.DefaultUnsuccessfulReadResponses
-  @GetMapping(
-      value = "{key}/phylogeny/{fileName}/{index}/interpreted",
-      produces = MediaType.ALL_VALUE)
+  @GetMapping(value = "{key}/phylogeny/{fileName}/{index}/interpreted", produces = "text/csv")
   public ResponseEntity<Resource> getInterpretedPhylogenyTree(
       @PathVariable("key") UUID datasetKey,
       @PathVariable("fileName") String fileName,
-      @PathVariable("index") int index) {
+      @PathVariable("index") int index,
+      @RequestParam(value = "format", defaultValue = "SIMPLIFIED") InterpretedTreeFormat format) {
     checkDatasetExists(datasetKey);
     InputStream csv =
-        openInterpretedCsv(datasetKey, fileName, index)
+        openInterpretedCsv(datasetKey, fileName, index, format)
             .orElseThrow(() -> notInterpreted(datasetKey, fileName, index));
 
+    String name =
+        fileName + "_" + index + (format == InterpretedTreeFormat.SIMPLIFIED ? "_simplified" : "");
+    // as stored, gzipped: the client decompresses it
     return ResponseEntity.ok()
         .contentType(TEXT_CSV)
+        .header(HttpHeaders.CONTENT_ENCODING, "gzip")
         .header(
             HttpHeaders.CONTENT_DISPOSITION,
             ContentDisposition.inline()
-                .filename(fileName + "_" + index + ".csv", StandardCharsets.UTF_8)
+                .filename(name + ".csv", StandardCharsets.UTF_8)
                 .build()
                 .toString())
         .body(new InputStreamResource(csv));
@@ -337,9 +352,10 @@ public class DatasetPhylogenyResource {
    * Opens the CSV before the response is sent, so a CSV deleted since it was found, when pipelines
    * replaces the trees, is not found rather than an error while sending it.
    */
-  private Optional<InputStream> openInterpretedCsv(UUID datasetKey, String fileName, int index) {
+  private Optional<InputStream> openInterpretedCsv(
+      UUID datasetKey, String fileName, int index, InterpretedTreeFormat format) {
     try {
-      return phylogenyService.openInterpretedCsv(datasetKey, fileName, index);
+      return phylogenyService.openInterpretedCsv(datasetKey, fileName, index, format);
     } catch (IOException e) {
       throw new ResponseStatusException(
           HttpStatus.INTERNAL_SERVER_ERROR, "Error reading interpreted tree " + index, e);

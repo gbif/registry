@@ -34,6 +34,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import javax.xml.stream.XMLInputFactory;
@@ -44,6 +45,7 @@ import javax.xml.stream.XMLStreamReader;
 import org.forester.io.parsers.IteratingPhylogenyParser;
 import org.forester.io.parsers.PhylogenyParser;
 import org.forester.io.parsers.nexus.NexusPhylogeniesParser;
+import org.forester.io.parsers.nhx.NHXParser;
 import org.forester.io.parsers.phyloxml.PhyloXmlParser;
 import org.forester.io.parsers.util.ParserUtils;
 import org.forester.phylogeny.Phylogeny;
@@ -87,6 +89,13 @@ public class DatasetPhylogenyService {
   // summaries are small, parsing the files is what's expensive
   private static final int SUMMARY_CACHE_SIZE = 1_000;
 
+  // a support value written as the label of an internal node: one or more numbers, or NA, - or ?
+  // when missing, separated by '/' or '|', e.g. 95, 0.95, 1e-3, 0.95/88, NA/NA. As in pipelines'
+  // PhylogeneticTreeReader, see labelledNodeCount
+  private static final String SUPPORT_VALUE = "(?:\\d*\\.?\\d+(?:[eE][-+]?\\d+)?|NA|-|\\?)";
+  private static final Pattern SUPPORT_VALUE_PATTERN =
+      Pattern.compile(SUPPORT_VALUE + "(?:[/|]" + SUPPORT_VALUE + ")*");
+
   private final Path datasetsDirectory;
   private final int maxTreesPerFile;
 
@@ -123,7 +132,7 @@ public class DatasetPhylogenyService {
     if (!Files.isDirectory(datasetDirectory)) {
       return new ArrayList<>();
     }
-    Map<String, Map<Integer, org.apache.hadoop.fs.Path>> interpretedFiles =
+    Map<String, Map<Integer, InterpretedPhylogenies.TreeCsvs>> interpretedFiles =
         interpreted.list(datasetKey);
     try (Stream<Path> files = Files.list(datasetDirectory)) {
       return files
@@ -212,16 +221,23 @@ public class DatasetPhylogenyService {
   }
 
   /**
-   * Opens the CSV of an interpreted tree of a file of a dataset. Empty if it wasn't interpreted, or
-   * the CSV was deleted since it was found, e.g. replaced by a new attempt.
+   * Opens a CSV of an interpreted tree of a file of a dataset, in a format, gzipped as it's stored.
+   * Empty if it wasn't interpreted, it has no CSV in that format, or the CSV was deleted since it
+   * was found, e.g. replaced by a new run.
    */
-  public Optional<InputStream> openInterpretedCsv(UUID datasetKey, String fileName, int index)
+  public Optional<InputStream> openInterpretedCsv(
+      UUID datasetKey, String fileName, int index, InterpretedTreeFormat format)
       throws IOException {
-    Map<Integer, org.apache.hadoop.fs.Path> csvs = interpreted.list(datasetKey).get(fileName);
-    if (csvs == null || !csvs.containsKey(index)) {
+    Map<Integer, InterpretedPhylogenies.TreeCsvs> trees =
+        interpreted.list(datasetKey).get(fileName);
+    if (trees == null || !trees.containsKey(index)) {
       return Optional.empty();
     }
-    return interpreted.open(datasetKey, csvs.get(index));
+    Optional<org.apache.hadoop.fs.Path> csv = trees.get(index).of(format);
+    if (csv.isEmpty()) {
+      return Optional.empty();
+    }
+    return interpreted.open(datasetKey, csv.get());
   }
 
   /** A copy of the file with the URLs of its interpreted trees, the summaries are cached. */
@@ -324,7 +340,17 @@ public class DatasetPhylogenyService {
 
   private static PhylogenyParser createParser(Path file) throws IOException {
     // chooses Newick / NHX / Nexus / phyloXML from the suffix, then the file contents
-    return ParserUtils.createParserDependingOnFileType(file.toFile(), true);
+    PhylogenyParser parser = ParserUtils.createParserDependingOnFileType(file.toFile(), true);
+    // labels as written, as pipelines' PhylogeneticTreeReader sets them, see labelledNodeCount:
+    // these are forester's defaults, set so a change of defaults can't make them differ
+    if (parser instanceof NHXParser nhx) {
+      nhx.setTaxonomyExtraction(NHXParser.TAXONOMY_EXTRACTION.NO);
+      nhx.setReplaceUnderscores(false);
+    } else if (parser instanceof NexusPhylogeniesParser nexus) {
+      nexus.setTaxonomyExtraction(NHXParser.TAXONOMY_EXTRACTION.NO);
+      nexus.setReplaceUnderscores(false);
+    }
+    return parser;
   }
 
   private static PhylogenyFormat format(PhylogenyParser parser) {
@@ -473,8 +499,8 @@ public class DatasetPhylogenyService {
   }
 
   /**
-   * Whether forester moved the branch lengths to confidences: no node has a length, every node has a
-   * confidence, and the tips, at least two, have the same one of 10 or more. NHX bootstrap tags
+   * Whether forester moved the branch lengths to confidences: no node has a length, every node has
+   * a confidence, and the tips, at least two, have the same one of 10 or more. NHX bootstrap tags
    * (B=) on the tips alone don't look like that, the root has no confidence then.
    */
   private static boolean isBranchLengthsMovedToConfidences(Phylogeny tree) {
@@ -518,12 +544,35 @@ public class DatasetPhylogenyService {
     tree.setRerootable(phylogeny.isRerootable());
     tree.setCompletelyBinary(phylogeny.isCompletelyBinary());
     tree.setNodeCount(phylogeny.getNodeCount());
+    tree.setLabelledNodeCount(labelledNodeCount(phylogeny));
     tree.setExternalNodeCount(phylogeny.getNumberOfExternalNodes());
     tree.setInternalNodeCount(phylogeny.getNumberOfInternalNodes());
     tree.setBranchCount(phylogeny.getNumberOfBranches());
     tree.setRootChildCount(phylogeny.getRoot().getNumberOfDescendants());
     tree.setHeight(phylogeny.getHeight());
     return tree;
+  }
+
+  /**
+   * Nodes with a label that names them, see {@link PhylogenyTree#getLabelledNodeCount()}: a
+   * non-blank name, which for an internal node isn't a support value.
+   *
+   * <p>Pipelines reads the labels the same way, in PhylogeneticTreeReader (gbif/pipelines,
+   * sdks/core): the same forester parsers and settings (no taxonomy extraction, underscores kept,
+   * see createParser), and the same support value pattern. It uses this count to tell how many
+   * labels it will match. Change both.
+   */
+  static int labelledNodeCount(Phylogeny phylogeny) {
+    int count = 0;
+    for (PhylogenyNodeIterator it = phylogeny.iteratorPreorder(); it.hasNext(); ) {
+      PhylogenyNode node = it.next();
+      String name = node.getName() == null ? "" : node.getName().trim();
+      boolean supportValue = !node.isExternal() && SUPPORT_VALUE_PATTERN.matcher(name).matches();
+      if (!name.isEmpty() && !supportValue) {
+        count++;
+      }
+    }
+    return count;
   }
 
   private record FileVersion(Path file, FileTime lastModified, long size) {}
