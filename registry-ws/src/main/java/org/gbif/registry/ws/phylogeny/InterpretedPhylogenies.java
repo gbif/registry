@@ -54,9 +54,12 @@ import lombok.extern.slf4j.Slf4j;
  *   {attempt}/           the interpretation's output
  *   phylogenetics/       complete trees, only ever renamed into place
  *     example_tree.nex/
- *       0.csv            a CSV per tree, named by the index of the tree in the file
- *       metadata.json    name of the tree file, its folder and its trees
+ *       0.csv.gz         the full CSV of each tree, gzipped, named by the index of the tree
+ *       0_simplified.csv.gz  only the taxonomy of each node
+ *       metadata.json    name of the tree file, its folder and its trees, with their CSVs
  * </pre>
+ *
+ * The CSVs are served as stored, so gzipped.
  *
  * Folder names are the file names made safe as paths, so the folder of a file is found by the
  * {@code fileName} of its metadata.json. Pipelines replaces the folder with a rename once new trees
@@ -87,7 +90,16 @@ class InterpretedPhylogenies {
   private final Configuration conf;
 
   // CSVs by file name and tree index, by dataset
-  private final Cache<UUID, Map<String, Map<Integer, Path>>> cache;
+  private final Cache<UUID, Map<String, Map<Integer, TreeCsvs>>> cache;
+
+  /** The CSVs of a tree: the full one, and the simplified one if it was written, else null */
+  record TreeCsvs(Path full, Path simplified) {
+
+    /** The CSV of a format, empty if the tree has none, e.g. interpreted before it existed */
+    Optional<Path> of(InterpretedTreeFormat format) {
+      return Optional.ofNullable(format == InterpretedTreeFormat.SIMPLIFIED ? simplified : full);
+    }
+  }
 
   /**
    * @param directory base of the interpretation's output, empty if not configured
@@ -99,7 +111,7 @@ class InterpretedPhylogenies {
     this.conf = configuration(hdfsSiteConfig);
     // a failed read throws from the loader, and cache2k doesn't keep exceptions
     this.cache =
-        new Cache2kBuilder<UUID, Map<String, Map<Integer, Path>>>() {}.entryCapacity(CACHE_SIZE)
+        new Cache2kBuilder<UUID, Map<String, Map<Integer, TreeCsvs>>>() {}.entryCapacity(CACHE_SIZE)
             .expireAfterWrite(cacheSeconds, TimeUnit.SECONDS)
             .loader(this::read)
             .build();
@@ -110,7 +122,7 @@ class InterpretedPhylogenies {
    * tree. Empty if not configured, the dataset wasn't interpreted, or its folder can't be read: the
    * interpreted trees are an extra, they don't break the listing.
    */
-  Map<String, Map<Integer, Path>> list(UUID datasetKey) {
+  Map<String, Map<Integer, TreeCsvs>> list(UUID datasetKey) {
     if (directory == null) {
       return Map.of();
     }
@@ -136,10 +148,10 @@ class InterpretedPhylogenies {
     }
   }
 
-  private Map<String, Map<Integer, Path>> read(UUID datasetKey) throws IOException {
+  private Map<String, Map<Integer, TreeCsvs>> read(UUID datasetKey) throws IOException {
     FileSystem fs = fileSystem();
     Path trees = new Path(new Path(directory, datasetKey.toString()), PHYLOGENETICS);
-    Map<String, Map<Integer, Path>> files = new HashMap<>();
+    Map<String, Map<Integer, TreeCsvs>> files = new HashMap<>();
     for (Path folder : directories(fs, trees)) {
       Optional<Metadata> metadata = readMetadata(fs, folder).filter(Metadata::isUsable);
       if (metadata.isPresent()) {
@@ -186,20 +198,30 @@ class InterpretedPhylogenies {
     }
   }
 
-  private static Map<Integer, Path> csvs(FileSystem fs, Path folder, Metadata metadata)
+  /** The CSVs of the trees, by index. A tree without its full CSV isn't served. */
+  private static Map<Integer, TreeCsvs> csvs(FileSystem fs, Path folder, Metadata metadata)
       throws IOException {
-    Map<Integer, Path> csvs = new HashMap<>();
+    Map<Integer, TreeCsvs> csvs = new HashMap<>();
     for (InterpretedTree tree : metadata.trees()) {
       // without an index the tree is unknown, it isn't taken as tree 0
-      if (tree.index() == null || !isCsvName(tree.csv())) {
+      if (tree.index() == null) {
         continue;
       }
-      Path csv = new Path(folder, tree.csv());
-      if (isFile(fs, csv)) {
-        csvs.put(tree.index(), csv);
+      Path full = csv(fs, folder, tree.csv());
+      if (full != null) {
+        csvs.put(tree.index(), new TreeCsvs(full, csv(fs, folder, tree.simplifiedCsv())));
       }
     }
     return Map.copyOf(csvs);
+  }
+
+  /** A CSV of the folder, null if it has no valid name or doesn't exist */
+  private static Path csv(FileSystem fs, Path folder, String name) throws IOException {
+    if (!isCsvName(name)) {
+      return null;
+    }
+    Path csv = new Path(folder, name);
+    return isFile(fs, csv) ? csv : null;
   }
 
   /** A file name directly inside the folder: no path, so no path traversal */
@@ -256,5 +278,7 @@ class InterpretedPhylogenies {
 
   @JsonIgnoreProperties(ignoreUnknown = true)
   private record InterpretedTree(
-      @JsonProperty("index") Integer index, @JsonProperty("csv") String csv) {}
+      @JsonProperty("index") Integer index,
+      @JsonProperty("csv") String csv,
+      @JsonProperty("simplifiedCsv") String simplifiedCsv) {}
 }
