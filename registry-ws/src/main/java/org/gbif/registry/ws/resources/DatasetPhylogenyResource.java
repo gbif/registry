@@ -288,12 +288,15 @@ public class DatasetPhylogenyResource {
       description =
           "Returns one tree of a phylogeny file as interpreted by occurrence processing: a CSV "
               + "with a row per node and its taxonomy. See interpretedUrl in the list of "
-              + "phylogenies. The simplified CSV (default) only has nodeId, taxonKey, "
-              + "scientificName, gbifId and matchIssues, for clients that read the tree file: "
-              + "nodeId numbers its nodes in preorder. The full CSV also has parentId, label, "
-              + "branchLength and support, so the tree can be drawn from it. A node with a "
-              + "label or an occurrence but no taxonKey matched no taxon. Always sent gzipped "
-              + "(Content-Encoding: gzip), e.g. use curl --compressed.",
+              + "phylogenies. The simplified CSV (default) only has "
+              + InterpretedTreeFormat.SIMPLIFIED_COLUMNS
+              + ", for clients that read the tree file: nodeId numbers its nodes in preorder. "
+              + "The full CSV has "
+              + InterpretedTreeFormat.FULL_COLUMNS
+              + ", so the tree can be drawn from it. A node with a label or an occurrence but no "
+              + "taxonKey matched no taxon. Always sent gzipped (Content-Encoding: "
+              + InterpretedTreeFormat.CONTENT_ENCODING
+              + "), e.g. use curl --compressed.",
       extensions =
           @Extension(
               name = "Order",
@@ -333,16 +336,14 @@ public class DatasetPhylogenyResource {
         openInterpretedCsv(datasetKey, fileName, index, format)
             .orElseThrow(() -> notInterpreted(datasetKey, fileName, index));
 
-    String name =
-        fileName + "_" + index + (format == InterpretedTreeFormat.SIMPLIFIED ? "_simplified" : "");
     // as stored, gzipped: the client decompresses it
     return ResponseEntity.ok()
         .contentType(TEXT_CSV)
-        .header(HttpHeaders.CONTENT_ENCODING, "gzip")
+        .header(HttpHeaders.CONTENT_ENCODING, InterpretedTreeFormat.CONTENT_ENCODING)
         .header(
             HttpHeaders.CONTENT_DISPOSITION,
             ContentDisposition.inline()
-                .filename(name + ".csv", StandardCharsets.UTF_8)
+                .filename(format.downloadName(fileName, index), StandardCharsets.UTF_8)
                 .build()
                 .toString())
         .body(new InputStreamResource(csv));

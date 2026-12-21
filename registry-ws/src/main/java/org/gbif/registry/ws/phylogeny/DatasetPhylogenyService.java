@@ -29,7 +29,6 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -132,14 +131,12 @@ public class DatasetPhylogenyService {
     if (!Files.isDirectory(datasetDirectory)) {
       return new ArrayList<>();
     }
-    Map<String, Map<Integer, InterpretedPhylogenies.TreeCsvs>> interpretedFiles =
-        interpreted.list(datasetKey);
     try (Stream<Path> files = Files.list(datasetDirectory)) {
       return files
           .filter(DatasetPhylogenyService::isPhylogenyFile)
           .sorted(Comparator.comparing(p -> p.getFileName().toString()))
           .map(this::summary)
-          .map(file -> withInterpretedUrls(datasetKey, file, interpretedFiles.get(file.getFileName())))
+          .map(file -> withInterpretedUrls(datasetKey, file))
           .toList();
     } catch (IOException e) {
       throw new IllegalStateException("Error listing files of dataset " + datasetKey, e);
@@ -228,29 +225,20 @@ public class DatasetPhylogenyService {
   public Optional<InputStream> openInterpretedCsv(
       UUID datasetKey, String fileName, int index, InterpretedTreeFormat format)
       throws IOException {
-    Map<Integer, InterpretedPhylogenies.TreeCsvs> trees =
-        interpreted.list(datasetKey).get(fileName);
-    if (trees == null || !trees.containsKey(index)) {
-      return Optional.empty();
-    }
-    Optional<org.apache.hadoop.fs.Path> csv = trees.get(index).of(format);
-    if (csv.isEmpty()) {
-      return Optional.empty();
-    }
-    return interpreted.open(datasetKey, csv.get());
+    return interpreted.open(datasetKey, fileName, index, format);
   }
 
   /** A copy of the file with the URLs of its interpreted trees, the summaries are cached. */
-  private PhylogenyFile withInterpretedUrls(
-      UUID datasetKey, PhylogenyFile file, Map<Integer, ?> csvs) {
-    if (csvs == null) {
+  private PhylogenyFile withInterpretedUrls(UUID datasetKey, PhylogenyFile file) {
+    Set<Integer> interpretedTrees = interpreted.treeIndexes(datasetKey, file.getFileName());
+    if (interpretedTrees.isEmpty()) {
       return file;
     }
     return file.withTrees(
         file.getTrees().stream()
             .map(
                 tree ->
-                    csvs.containsKey(tree.getIndex())
+                    interpretedTrees.contains(tree.getIndex())
                         ? tree.withInterpretedUrl(
                             interpretedUrl(datasetKey, file.getFileName(), tree.getIndex()))
                         : tree)

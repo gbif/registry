@@ -493,6 +493,18 @@ public class DatasetPhylogenyServiceTest {
   public void testTreesInAnAttemptAreNotServed() throws IOException {
     // the layout before the trees moved to the dataset folder
     Path dir = Files.createDirectories(interpretedDirectory.resolve("1/" + PHYLOGENETICS + "/tree.nex"));
+    Files.write(dir.resolve("0.csv.gz"), gzip(CSV));
+    Files.writeString(
+        dir.resolve(METADATA),
+        "{\"fileName\":\"tree.nex\",\"isValid\":true,\"trees\":[{\"index\":0,\"csv\":\"0.csv.gz\"}]}");
+
+    assertNull(served(DATASET_KEY, "tree.nex", 0));
+  }
+
+  @Test
+  public void testPlainCsvIsNotServed() throws IOException {
+    // it would be sent as gzip, as the CSVs are stored
+    Path dir = Files.createDirectories(trees().resolve("tree.nex"));
     Files.writeString(dir.resolve("0.csv"), CSV);
     Files.writeString(
         dir.resolve(METADATA),
