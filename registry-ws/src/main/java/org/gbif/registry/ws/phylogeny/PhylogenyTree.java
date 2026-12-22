@@ -61,6 +61,14 @@ public class PhylogenyTree {
   @Schema(description = "Total number of nodes.")
   private Integer nodeCount;
 
+  @Schema(
+      description =
+          "Number of nodes with a label that names them: the tips and internal nodes with a"
+              + " label, except internal nodes whose label is a support value, e.g. 95 or"
+              + " 0.95/88. Occurrence processing links these labels to occurrences, or matches"
+              + " them to the taxonomy.")
+  private Integer labelledNodeCount;
+
   @Schema(description = "Number of external nodes (tips/leaves).")
   private Integer externalNodeCount;
 

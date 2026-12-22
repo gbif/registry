@@ -17,6 +17,7 @@ import org.gbif.api.model.common.paging.PagingRequest;
 import org.gbif.api.model.common.paging.PagingResponse;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
@@ -33,11 +34,14 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
 import javax.xml.parsers.DocumentBuilderFactory;
 
 import org.forester.io.parsers.phyloxml.PhyloXmlParser;
 import org.forester.phylogeny.Phylogeny;
+import org.forester.phylogeny.data.PhylogenyDataUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -294,6 +298,70 @@ public class DatasetPhylogenyServiceTest {
     assertTrue(service.getTree(DATASET_KEY, "posterior.trees", 3).isEmpty());
   }
 
+  @Test
+  public void testLabelledNodeCount() throws Exception {
+    // the tips and a named clade, not the unlabelled root
+    Files.writeString(datasetDirectory.resolve("named.nwk"), "((A:1,B:2)AB:3,C:4);");
+    // support values on internal nodes aren't labels, a blank tip isn't either
+    Files.writeString(datasetDirectory.resolve("support.nwk"), "((A,B)95,(C, )0.95/88)NA;");
+
+    assertEquals(5, listedTree("named.nwk", 0).getNodeCount());
+    assertEquals(4, listedTree("named.nwk", 0).getLabelledNodeCount());
+    assertEquals(7, listedTree("support.nwk", 0).getNodeCount());
+    assertEquals(3, listedTree("support.nwk", 0).getLabelledNodeCount());
+  }
+
+  private PhylogenyTree listedTree(String fileName, int index) {
+    return service.list(DATASET_KEY).stream()
+        .filter(f -> f.getFileName().equals(fileName))
+        .findFirst()
+        .orElseThrow()
+        .getTrees()
+        .get(index);
+  }
+
+  /**
+   * Forester takes the branch lengths for bootstrap values when every tip has the same length of 10
+   * or more, and moves them all, also the internal ones. They are moved back.
+   */
+  @Test
+  public void testBranchLengthsTakenForBootstrapValues() throws Exception {
+    Files.writeString(datasetDirectory.resolve("dated.nwk"), "((A:10,B:10):3,C:10);");
+    Files.writeString(
+        datasetDirectory.resolve("dated.nex"),
+        "#NEXUS\nBEGIN TREES;\n  TREE dated = ((A:10,B:10):3,C:10);\nEND;\n");
+
+    for (String fileName : List.of("dated.nwk", "dated.nex")) {
+      PhylogenyTree summary =
+          service.list(DATASET_KEY).stream()
+              .filter(f -> f.getFileName().equals(fileName))
+              .findFirst()
+              .orElseThrow()
+              .getTrees()
+              .get(0);
+      assertEquals(13.0, summary.getHeight(), fileName);
+
+      Phylogeny tree = service.getTree(DATASET_KEY, fileName, 0).orElseThrow();
+      assertEquals("((A:10.0,B:10.0):3.0,C:10.0);", PhylogenyFormat.NEWICK.write(tree), fileName);
+    }
+
+    // NHX bootstrap tags on the tips look like moved lengths, but the root has no confidence
+    Files.writeString(datasetDirectory.resolve("nhx.nwk"), "(A[&&NHX:B=50],B[&&NHX:B=50]);");
+    assertEquals(
+        PhylogenyDataUtil.BRANCH_LENGTH_DEFAULT,
+        service
+            .getTree(DATASET_KEY, "nhx.nwk", 0)
+            .orElseThrow()
+            .getFirstExternalNode()
+            .getDistanceToParent());
+
+    // not guessed: lengths under 10
+    Files.writeString(datasetDirectory.resolve("short.nwk"), "(A:5,B:5);");
+    assertEquals(
+        "(A:5.0,B:5.0);",
+        PhylogenyFormat.NEWICK.write(service.getTree(DATASET_KEY, "short.nwk", 0).orElseThrow()));
+  }
+
   /** A complete phyloXML document, readable by a phyloXML parser. */
   private static void assertPhyloXmlDocument(String xml, String name, int externalNodeCount)
       throws Exception {
@@ -348,6 +416,39 @@ public class DatasetPhylogenyServiceTest {
   }
 
   @Test
+  public void testOpenGzippedAndSimplifiedCsvs() throws IOException {
+    Path dir = Files.createDirectories(trees().resolve("tree.nex"));
+    Files.write(dir.resolve("0.csv.gz"), gzip("nodeId,parentId,label\n0,,A\n"));
+    Files.write(dir.resolve("0_simplified.csv.gz"), gzip("nodeId,taxonKey\n0,9703\n"));
+    Files.writeString(
+        dir.resolve(METADATA),
+        "{\"fileName\":\"tree.nex\",\"isValid\":true,\"trees\":[{\"index\":0,"
+            + "\"csv\":\"0.csv.gz\",\"simplifiedCsv\":\"0_simplified.csv.gz\"}]}");
+
+    assertEquals("nodeId,parentId,label\n0,,A\n", served(DATASET_KEY, "tree.nex", 0));
+    assertEquals(
+        "nodeId,taxonKey\n0,9703\n",
+        served(DATASET_KEY, "tree.nex", 0, InterpretedTreeFormat.SIMPLIFIED));
+  }
+
+  @Test
+  public void testTreeWithoutSimplifiedCsv() throws IOException {
+    // only the full CSV in the metadata
+    writeInterpreted("1", "tree.nex", "tree.nex", true, 0);
+
+    assertEquals(csv("1", "tree.nex", 0), served(DATASET_KEY, "tree.nex", 0));
+    assertNull(served(DATASET_KEY, "tree.nex", 0, InterpretedTreeFormat.SIMPLIFIED));
+  }
+
+  private static byte[] gzip(String content) throws IOException {
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    try (GZIPOutputStream out = new GZIPOutputStream(bytes)) {
+      out.write(content.getBytes(StandardCharsets.UTF_8));
+    }
+    return bytes.toByteArray();
+  }
+
+  @Test
   public void testListInterpretedFilesUrls() throws IOException {
     writeInterpreted("1", "example_tree.nex", "example_tree.nex", true, 0);
 
@@ -360,7 +461,7 @@ public class DatasetPhylogenyServiceTest {
     assertNull(listedTree("tree.nwk").getInterpretedUrl());
 
     // the cached summaries don't keep the URL
-    Files.delete(trees().resolve("example_tree.nex/0.csv"));
+    Files.delete(trees().resolve("example_tree.nex/0.csv.gz"));
     assertNull(listedTree("example_tree.nex").getInterpretedUrl());
   }
 
@@ -392,6 +493,18 @@ public class DatasetPhylogenyServiceTest {
   public void testTreesInAnAttemptAreNotServed() throws IOException {
     // the layout before the trees moved to the dataset folder
     Path dir = Files.createDirectories(interpretedDirectory.resolve("1/" + PHYLOGENETICS + "/tree.nex"));
+    Files.write(dir.resolve("0.csv.gz"), gzip(CSV));
+    Files.writeString(
+        dir.resolve(METADATA),
+        "{\"fileName\":\"tree.nex\",\"isValid\":true,\"trees\":[{\"index\":0,\"csv\":\"0.csv.gz\"}]}");
+
+    assertNull(served(DATASET_KEY, "tree.nex", 0));
+  }
+
+  @Test
+  public void testPlainCsvIsNotServed() throws IOException {
+    // it would be sent as gzip, as the CSVs are stored
+    Path dir = Files.createDirectories(trees().resolve("tree.nex"));
     Files.writeString(dir.resolve("0.csv"), CSV);
     Files.writeString(
         dir.resolve(METADATA),
@@ -459,7 +572,10 @@ public class DatasetPhylogenyServiceTest {
     DatasetPhylogenyService notConfigured =
         new DatasetPhylogenyService(
             baseDirectory.toString(), MAX_TREES_PER_FILE, "", "", NOT_CACHED, API_ROOT_URL);
-    assertTrue(notConfigured.openInterpretedCsv(DATASET_KEY, "example_tree.nex", 0).isEmpty());
+    assertTrue(
+        notConfigured
+            .openInterpretedCsv(DATASET_KEY, "example_tree.nex", 0, InterpretedTreeFormat.FULL)
+            .isEmpty());
   }
 
   @Test
@@ -480,7 +596,7 @@ public class DatasetPhylogenyServiceTest {
     assertEquals(csv("1", "tree.nex", 0), served(DATASET_KEY, "tree.nex", 0));
 
     // pipelines replaces the trees, tree.nex isn't published anymore: its cached CSV is gone
-    Files.delete(trees().resolve("tree.nex/0.csv"));
+    Files.delete(trees().resolve("tree.nex/0.csv.gz"));
     writeInterpreted("2", "new.nex", "new.nex", true, 0);
 
     assertNull(served(DATASET_KEY, "tree.nex", 0));
@@ -523,7 +639,7 @@ public class DatasetPhylogenyServiceTest {
 
   @Test
   public void testUnavailableCsvIsNotCached() throws IOException {
-    assertUnavailableIsNotCached(trees().resolve("tree.nex").resolve("0.csv"));
+    assertUnavailableIsNotCached(trees().resolve("tree.nex").resolve("0.csv.gz"));
   }
 
   /** A read that fails, e.g. HDFS can't be reached, is read again, not cached as missing */
@@ -568,13 +684,19 @@ public class DatasetPhylogenyServiceTest {
         API_ROOT_URL);
   }
 
-  /** The content of the CSV the service serves, null if none */
+  /** The content of the full CSV the service serves, null if none */
   private String served(UUID datasetKey, String fileName, int index) throws IOException {
-    Optional<InputStream> csv = service.openInterpretedCsv(datasetKey, fileName, index);
+    return served(datasetKey, fileName, index, InterpretedTreeFormat.FULL);
+  }
+
+  /** The content of a CSV the service serves, decompressed, null if none */
+  private String served(UUID datasetKey, String fileName, int index, InterpretedTreeFormat format)
+      throws IOException {
+    Optional<InputStream> csv = service.openInterpretedCsv(datasetKey, fileName, index, format);
     if (csv.isEmpty()) {
       return null;
     }
-    try (InputStream in = csv.get()) {
+    try (InputStream in = new GZIPInputStream(csv.get())) {
       return new String(in.readAllBytes(), StandardCharsets.UTF_8);
     }
   }
@@ -590,7 +712,8 @@ public class DatasetPhylogenyServiceTest {
   }
 
   /**
-   * Writes the folder of an interpreted tree file as pipelines does, with a CSV per index.
+   * Writes the folder of an interpreted tree file as pipelines does, with a gzipped full CSV per
+   * index.
    */
   private void writeInterpreted(
       String attempt, String fileName, String directory, boolean valid, int... indexes)
@@ -598,12 +721,12 @@ public class DatasetPhylogenyServiceTest {
     Path dir = Files.createDirectories(trees().resolve(directory));
     StringBuilder trees = new StringBuilder();
     for (int index : indexes) {
-      Files.writeString(dir.resolve(index + ".csv"), csv(attempt, directory, index));
+      Files.write(dir.resolve(index + ".csv.gz"), gzip(csv(attempt, directory, index)));
       trees
           .append(trees.length() > 0 ? "," : "")
           .append(
               String.format(
-                  "{\"index\":%d,\"treeName\":\"t%d\",\"csv\":\"%d.csv\",\"tips\":1}",
+                  "{\"index\":%d,\"treeName\":\"t%d\",\"csv\":\"%d.csv.gz\",\"tips\":1}",
                   index, index, index));
     }
     Files.writeString(
