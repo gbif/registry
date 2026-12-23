@@ -67,6 +67,8 @@ import org.gbif.registry.persistence.mapper.params.NetworkListParams;
 import org.gbif.registry.persistence.mapper.pipelines.PipelineProcessMapper;
 import org.gbif.registry.persistence.service.MapperServiceLocator;
 import org.gbif.registry.search.dataset.service.AsyncDatasetSearchService;
+import org.gbif.registry.search.dataset.service.DatasetSearchExport;
+import org.gbif.registry.search.dataset.service.DatasetSearchExportService;
 import org.gbif.registry.service.RegistryDatasetService;
 import org.gbif.registry.service.WithMyBatis;
 import org.gbif.registry.service.collections.utils.Vocabularies;
@@ -100,6 +102,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
+import org.apache.commons.io.output.CloseShieldOutputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -186,6 +189,9 @@ public class DatasetResource extends BaseNetworkEntityResource<Dataset, DatasetL
   // Page size to iterate over search export service
   private static final int SEARCH_EXPORT_LIMIT = 300;
 
+  // Page size of the point-in-time search export
+  private static final int SEARCH_EXPORT_PAGE_SIZE = 1000;
+
   // Search export file header
   private static final String EXPORT_FILE_PRE = "attachment; filename=gbif_datasets.";
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
@@ -193,6 +199,7 @@ public class DatasetResource extends BaseNetworkEntityResource<Dataset, DatasetL
   private final RegistryDatasetService registryDatasetService;
   private final DatasetSearchService searchService;
   private final AsyncDatasetSearchService asyncSearchService;
+  private final DatasetSearchExportService searchExportService;
   private final MetadataMapper metadataMapper;
   private final DatasetMapper datasetMapper;
   private final ContactMapper contactMapper;
@@ -218,6 +225,7 @@ public class DatasetResource extends BaseNetworkEntityResource<Dataset, DatasetL
       RegistryDatasetService registryDatasetService,
       @Qualifier("datasetSearchServiceEs") DatasetSearchService searchService,
       @Autowired(required = false) @Qualifier("datasetSearchServiceEs") org.gbif.registry.search.dataset.service.AsyncDatasetSearchService asyncSearchService,
+      @Autowired(required = false) @Qualifier("datasetSearchServiceEs") DatasetSearchExportService searchExportService,
       DatasetDoiDataCiteHandlingService doiDataCiteHandlingService,
       DataCiteMetadataBuilderService metadataBuilderService,
       DoiIssuingService doiIssuingService,
@@ -237,6 +245,7 @@ public class DatasetResource extends BaseNetworkEntityResource<Dataset, DatasetL
     this.registryDatasetService = registryDatasetService;
     this.searchService = searchService;
     this.asyncSearchService = asyncSearchService;
+    this.searchExportService = searchExportService;
     this.metadataMapper = mapperServiceLocator.getMetadataMapper();
     this.datasetMapper = mapperServiceLocator.getDatasetMapper();
     this.contactMapper = mapperServiceLocator.getContactMapper();
@@ -450,7 +459,12 @@ public class DatasetResource extends BaseNetworkEntityResource<Dataset, DatasetL
   @Operation(
       operationId = "searchDatasets",
       summary = "Search across all datasets.",
-      description = "Full-text search across all datasets. Results are ordered by relevance.",
+      // the limit must match elasticsearch.registry.maxResultWindow
+      description =
+          "Full-text search across all datasets. Results are ordered by relevance.\n\n"
+              + "You will get an error if the offset + limit exceeds 130,000. To retrieve all results "
+              + "use the search export (`/v1/dataset/search/export`), or page through all datasets "
+              + "with `/v1/dataset`.",
       extensions =
           @Extension(
               name = "Order",
@@ -461,7 +475,9 @@ public class DatasetResource extends BaseNetworkEntityResource<Dataset, DatasetL
   @FacetedSearchRequest.FacetParameters
   @Pageable.OffsetLimitParameters
   @ApiResponse(responseCode = "200", description = "Dataset search successful")
-  @ApiResponse(responseCode = "400", description = "Invalid search query provided")
+  @ApiResponse(
+      responseCode = "400",
+      description = "Invalid search query provided, or maximum offset exceeded")
   @Docs.DefaultUnsuccessfulReadResponses
   @GetMapping("search")
   public CompletableFuture<SearchResponse<DatasetSearchResult, DatasetSearchParameter>> search(
@@ -499,11 +515,27 @@ public class DatasetResource extends BaseNetworkEntityResource<Dataset, DatasetL
     response.setHeader(
         HttpHeaders.CONTENT_DISPOSITION, EXPORT_FILE_PRE + format.name().toLowerCase());
 
-    try (Writer writer = new BufferedWriter(new OutputStreamWriter(response.getOutputStream()))) {
-      CsvWriter.datasetSearchResultCsvWriter(
-              Iterables.datasetSearchResults(searchRequest, searchService, SEARCH_EXPORT_LIMIT),
-              format)
-          .export(writer);
+    if (searchExportService == null) {
+      // offset paging, limited by the index max_result_window
+      try (Writer writer = new BufferedWriter(new OutputStreamWriter(response.getOutputStream()))) {
+        CsvWriter.datasetSearchResultCsvWriter(
+                Iterables.datasetSearchResults(searchRequest, searchService, SEARCH_EXPORT_LIMIT),
+                format)
+            .export(writer);
+      }
+      return;
+    }
+
+    // The response stream is shielded from close(): closing it would end the response normally
+    // even when the export fails half-way, and the client would take a truncated file for a
+    // complete one. A failure is thrown instead, so the connection is aborted.
+    try (DatasetSearchExport export =
+        searchExportService.export(searchRequest, SEARCH_EXPORT_PAGE_SIZE)) {
+      Writer writer =
+          new BufferedWriter(
+              new OutputStreamWriter(CloseShieldOutputStream.wrap(response.getOutputStream())));
+      CsvWriter.datasetSearchResultCsvWriter(export, format).export(writer);
+      writer.flush();
     }
   }
 

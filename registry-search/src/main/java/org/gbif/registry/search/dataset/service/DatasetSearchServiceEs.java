@@ -54,7 +54,8 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 @Qualifier("datasetSearchServiceEs")
 
-public class DatasetSearchServiceEs implements DatasetSearchService, AsyncDatasetSearchService {
+public class DatasetSearchServiceEs
+    implements DatasetSearchService, AsyncDatasetSearchService, DatasetSearchExportService {
 
   private static final int DEFAULT_SUGGEST_LIMIT = 10;
   private static final int MAX_SUGGEST_LIMIT = 100;
@@ -77,20 +78,66 @@ public class DatasetSearchServiceEs implements DatasetSearchService, AsyncDatase
 
   private final ElasticsearchAsyncClient elasticsearchAsyncClient;
 
+  // Must match the index setting index.max_result_window: offset + limit can't go beyond it
+  private final int maxResultWindow;
+
   @Autowired
   public DatasetSearchServiceEs(
       @Value("${elasticsearch.registry.index}") String index,
+      @Value("${elasticsearch.registry.maxResultWindow:10000}") int maxResultWindow,
       ElasticsearchClient elasticsearchClient,
       // async client is optional in some configurations - Spring will inject if available
       ElasticsearchAsyncClient elasticsearchAsyncClient) {
     this.index = index;
+    this.maxResultWindow = maxResultWindow;
     this.elasticsearchClient = elasticsearchClient;
     this.elasticsearchAsyncClient = elasticsearchAsyncClient;
+  }
+
+  /**
+   * Rejects requests that page beyond the index max_result_window, which Elasticsearch would fail
+   * on every shard.
+   */
+  void checkResultWindow(DatasetSearchRequest datasetSearchRequest) {
+    long offset = datasetSearchRequest.getOffset();
+    long limit = datasetSearchRequest.getLimit();
+    if (offset + limit > maxResultWindow) {
+      throw new IllegalArgumentException(
+          "Max offset exceeded: offset + limit must not be greater than "
+              + maxResultWindow
+              + " (was "
+              + offset
+              + " + "
+              + limit
+              + "). Narrow the search with filters, page through all datasets with /v1/dataset,"
+              + " or download the search results with /v1/dataset/search/export.");
+    }
+  }
+
+  @Override
+  public DatasetSearchExport export(DatasetSearchRequest datasetSearchRequest, int pageSize) {
+    SearchRequest template = buildSearchRequest(forExport(datasetSearchRequest, pageSize));
+    return new DatasetSearchExport(elasticsearchClient, index, template, esResponseParser);
+  }
+
+  /** Copies the query and filters of a request, without paging, facets or highlighting. */
+  private static DatasetSearchRequest forExport(DatasetSearchRequest request, int pageSize) {
+    DatasetSearchRequest copy = new DatasetSearchRequest(0, pageSize);
+    copy.setQ(request.getQ());
+    copy.setHighlight(false);
+    copy.setFacetMultiSelect(false);
+    if (request.getParameters() != null) {
+      Map<DatasetSearchParameter, Set<String>> parameters = new HashMap<>();
+      request.getParameters().forEach((key, value) -> parameters.put(key, new HashSet<>(value)));
+      copy.setParameters(parameters);
+    }
+    return copy;
   }
 
   @Override
   public SearchResponse<DatasetSearchResult, DatasetSearchParameter> search(
       DatasetSearchRequest datasetSearchRequest) {
+    checkResultWindow(datasetSearchRequest);
     try {
       SearchRequest searchRequest = buildSearchRequest(datasetSearchRequest);
       log.debug("Search request: {}", searchRequest);
@@ -117,6 +164,7 @@ public class DatasetSearchServiceEs implements DatasetSearchService, AsyncDatase
     }
 
     try {
+      checkResultWindow(datasetSearchRequest);
       SearchRequest searchRequest = buildSearchRequest(datasetSearchRequest);
       log.debug("Async search request: {}", searchRequest);
 

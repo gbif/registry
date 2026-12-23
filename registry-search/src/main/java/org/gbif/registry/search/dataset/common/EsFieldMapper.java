@@ -16,6 +16,7 @@ package org.gbif.registry.search.dataset.common;
 import org.gbif.api.model.common.search.SearchParameter;
 
 import co.elastic.clients.elasticsearch._types.SortOptions;
+import co.elastic.clients.elasticsearch._types.SortOrder;
 import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 
 public interface EsFieldMapper<P extends SearchParameter> {
@@ -57,6 +58,11 @@ public interface EsFieldMapper<P extends SearchParameter> {
 
   /** @return the default sorting of results */
   SortOptions[] sorts();
+
+  /** @return the sorting of full text search results, by default relevance only */
+  default SortOptions[] scoreSorts() {
+    return new SortOptions[] {SortOptions.of(s -> s.score(sc -> sc.order(SortOrder.Desc)))};
+  }
 
   /**
    * Fields to be included in a suggest response. By default only the requested parameter field is

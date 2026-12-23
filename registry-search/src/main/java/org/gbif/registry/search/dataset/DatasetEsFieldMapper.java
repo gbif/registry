@@ -135,10 +135,20 @@ public class DatasetEsFieldMapper implements EsFieldMapper<DatasetSearchParamete
 
   private static final String[] DATASET_HIGHLIGHT_FIELDS = new String[] {"title", "description"};
 
+  // Unique sort field that keeps paging stable when the other sort values are equal.
+  private static final SortOptions KEY_TIEBREAKER =
+      SortOptions.of(sort -> sort.field(field -> field.field("key").order(SortOrder.Asc)));
+
   private static final SortOptions[] SORT =
       new SortOptions[] {
         SortOptions.of(sort -> sort.field(field -> field.field("dataScore").order(SortOrder.Asc))),
-        SortOptions.of(sort -> sort.field(field -> field.field("created").order(SortOrder.Desc)))
+        SortOptions.of(sort -> sort.field(field -> field.field("created").order(SortOrder.Desc))),
+        KEY_TIEBREAKER
+      };
+
+  private static final SortOptions[] SCORE_SORT =
+      new SortOptions[] {
+        SortOptions.of(sort -> sort.score(score -> score.order(SortOrder.Desc))), KEY_TIEBREAKER
       };
 
   public static final List<String> DATE_FIELDS = ImmutableList.of("modified", "created", "pubDate");
@@ -171,6 +181,11 @@ public class DatasetEsFieldMapper implements EsFieldMapper<DatasetSearchParamete
   @Override
   public SortOptions[] sorts() {
     return SORT;
+  }
+
+  @Override
+  public SortOptions[] scoreSorts() {
+    return SCORE_SORT;
   }
 
   @Override
