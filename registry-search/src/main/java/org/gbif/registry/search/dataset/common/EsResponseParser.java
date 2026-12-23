@@ -81,6 +81,21 @@ public class EsResponseParser<T, S, P extends SearchParameter> {
   }
 
   /**
+   * Converts the hits of a response to search results, without reading the total count or facets.
+   * Used for export requests, which are sent without track_total_hits.
+   */
+  public List<T> buildSearchResults(
+      co.elastic.clients.elasticsearch.core.SearchResponse<com.fasterxml.jackson.databind.node.ObjectNode> esResponse) {
+    return parseHits(esResponse, hit -> {
+      try {
+        return searchResultConverter.toSearchResult(hit);
+      } catch (JsonProcessingException e) {
+        throw new RuntimeException(e);
+      }
+    }).orElse(List.of());
+  }
+
+  /**
    * Builds a SearchResponse instance using the current builder state.
    *
    * @return a new instance of a SearchResponse.

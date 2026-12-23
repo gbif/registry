@@ -129,7 +129,7 @@ public class EsSearchRequestBuilder<P extends SearchParameter> {
       }
     } else {
       // Use score sorting for search queries
-      builder.sort(SortOptions.of(s -> s.score(sc -> sc.order(SortOrder.Desc))));
+      builder.sort(Arrays.asList(esFieldMapper.scoreSorts()));
       if (searchRequest.isHighlight()) {
         builder.highlight(buildHighlight());
       }
