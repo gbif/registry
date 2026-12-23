@@ -534,8 +534,8 @@ public class DatasetResource extends BaseNetworkEntityResource<Dataset, DatasetL
       Writer writer =
           new BufferedWriter(
               new OutputStreamWriter(CloseShieldOutputStream.wrap(response.getOutputStream())));
+      // flushes and closes the writer
       CsvWriter.datasetSearchResultCsvWriter(export, format).export(writer);
-      writer.flush();
     }
   }
 
