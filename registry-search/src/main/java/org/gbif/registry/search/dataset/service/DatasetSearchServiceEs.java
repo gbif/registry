@@ -101,7 +101,8 @@ public class DatasetSearchServiceEs
   void checkResultWindow(DatasetSearchRequest datasetSearchRequest) {
     long offset = datasetSearchRequest.getOffset();
     long limit = datasetSearchRequest.getLimit();
-    if (offset + limit > maxResultWindow) {
+    // not offset + limit, which overflows to a negative number for very large offsets
+    if (offset > maxResultWindow - limit) {
       throw new IllegalArgumentException(
           "Max offset exceeded: offset + limit must not be greater than "
               + maxResultWindow

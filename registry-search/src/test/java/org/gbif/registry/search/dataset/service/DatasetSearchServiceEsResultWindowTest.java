@@ -57,6 +57,13 @@ class DatasetSearchServiceEsResultWindowTest {
   }
 
   @Test
+  void rejectsOffsetsThatWouldOverflow() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> service.checkResultWindow(new DatasetSearchRequest(Long.MAX_VALUE, 20)));
+  }
+
+  @Test
   void searchRejectsRequestsBeyondTheWindowBeforeCallingElasticsearch() {
     // no Elasticsearch client: the request must be rejected before it is needed
     assertThrows(
