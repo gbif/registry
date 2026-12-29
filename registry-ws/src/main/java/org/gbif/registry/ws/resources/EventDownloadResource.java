@@ -70,7 +70,7 @@ import jakarta.validation.constraints.NotNull;
 @Experimental
 @Validated
 @RestController("eventDownloadResource")
-@RequestMapping(value = "experimental/event/download", produces = MediaType.APPLICATION_JSON_VALUE)
+@RequestMapping(value = "event/download", produces = MediaType.APPLICATION_JSON_VALUE)
 public class EventDownloadResource extends BaseDownloadResource {
 
   public EventDownloadResource(

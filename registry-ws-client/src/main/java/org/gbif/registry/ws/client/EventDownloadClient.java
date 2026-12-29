@@ -15,5 +15,5 @@ package org.gbif.registry.ws.client;
 
 import org.springframework.web.bind.annotation.RequestMapping;
 
-@RequestMapping("experimental/event/download")
+@RequestMapping("event/download")
 public interface EventDownloadClient extends BaseDownloadClient {}

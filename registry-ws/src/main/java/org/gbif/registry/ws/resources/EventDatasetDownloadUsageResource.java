@@ -26,7 +26,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 @Experimental
 @Tag(name = "Event downloads")
 @RestController("datasetEventDownloadUsageResource")
-@RequestMapping(value = "experimental/event/download/dataset", produces = MediaType.APPLICATION_JSON_VALUE)
+@RequestMapping(value = "event/download/dataset", produces = MediaType.APPLICATION_JSON_VALUE)
 public class EventDatasetDownloadUsageResource extends DatasetDownloadUsageResourceBase {
 
   public EventDatasetDownloadUsageResource(DatasetEventDownloadMapper datasetEventDownloadMapper) {

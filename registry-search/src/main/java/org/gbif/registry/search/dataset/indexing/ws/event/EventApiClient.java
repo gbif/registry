@@ -21,7 +21,7 @@ import org.springframework.web.bind.annotation.ResponseBody;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
-@RequestMapping("experimental/event")
+@RequestMapping("event")
 public interface EventApiClient {
 
   @RequestMapping(
