@@ -15,5 +15,5 @@ package org.gbif.registry.ws.client;
 
 import org.springframework.web.bind.annotation.RequestMapping;
 
-@RequestMapping("experimental/event/download/dataset")
+@RequestMapping("event/download/dataset")
 public interface DatasetEventDownloadUsageClient extends BaseDatasetDownloadUsageClient {}
