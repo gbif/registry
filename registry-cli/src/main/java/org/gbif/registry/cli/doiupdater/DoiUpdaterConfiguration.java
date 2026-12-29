@@ -17,6 +17,7 @@ import org.gbif.common.messaging.config.MessagingConfiguration;
 import org.gbif.registry.cli.common.DataCiteConfiguration;
 import org.gbif.registry.cli.common.DbConfiguration;
 import org.gbif.registry.cli.common.GangliaConfiguration;
+import org.gbif.registry.cli.common.vault.VaultConfiguration;
 
 import java.util.StringJoiner;
 import java.util.concurrent.TimeUnit;
@@ -28,6 +29,9 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 
 public class DoiUpdaterConfiguration {
+
+  /** Reads configuration secrets from Vault when set. */
+  public VaultConfiguration vault;
 
   @ParametersDelegate @NotNull @Valid
   public MessagingConfiguration messaging = new MessagingConfiguration();

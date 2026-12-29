@@ -13,6 +13,7 @@
  */
 package org.gbif.registry.cli.datasetindex;
 
+import org.gbif.registry.cli.common.vault.VaultConfiguration;
 
 import com.beust.jcommander.Parameter;
 import com.beust.jcommander.ParametersDelegate;
@@ -23,6 +24,9 @@ import lombok.Data;
 
 @Data
 public class DatasetIndexConfiguration {
+
+  /** Reads configuration secrets from Vault when set. */
+  private VaultConfiguration vault;
 
   @Parameter(names = "--api-root-url")
   @NotNull

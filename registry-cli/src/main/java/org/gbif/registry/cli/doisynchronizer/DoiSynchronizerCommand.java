@@ -15,6 +15,7 @@ package org.gbif.registry.cli.doisynchronizer;
 
 import org.gbif.cli.BaseCommand;
 import org.gbif.cli.Command;
+import org.gbif.registry.cli.common.vault.VaultSecrets;
 
 import org.apache.commons.lang3.StringUtils;
 import org.kohsuke.MetaInfServices;
@@ -41,6 +42,11 @@ public class DoiSynchronizerCommand extends BaseCommand {
   @Override
   protected Object getConfigurationObject() {
     return config;
+  }
+
+  @Override
+  protected void postProcessConfiguration() {
+    VaultSecrets.apply(config, config.vault);
   }
 
   @Override

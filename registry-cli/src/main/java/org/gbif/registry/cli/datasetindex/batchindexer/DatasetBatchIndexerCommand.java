@@ -15,6 +15,7 @@ package org.gbif.registry.cli.datasetindex.batchindexer;
 
 import org.gbif.cli.BaseCommand;
 import org.gbif.cli.Command;
+import org.gbif.registry.cli.common.vault.VaultSecrets;
 import org.gbif.registry.cli.datasetindex.SpringContextBuilder;
 
 import org.kohsuke.MetaInfServices;
@@ -43,6 +44,11 @@ public class DatasetBatchIndexerCommand extends BaseCommand {
   @Override
   protected Object getConfigurationObject() {
     return config;
+  }
+
+  @Override
+  protected void postProcessConfiguration() {
+    VaultSecrets.apply(config, config.getVault());
   }
 
   /**

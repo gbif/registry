@@ -15,6 +15,7 @@ package org.gbif.registry.cli.directoryupdate;
 
 import org.gbif.cli.Command;
 import org.gbif.cli.service.ServiceCommand;
+import org.gbif.registry.cli.common.vault.VaultSecrets;
 
 import org.kohsuke.MetaInfServices;
 
@@ -38,5 +39,10 @@ public class DirectoryUpdateCommand extends ServiceCommand {
   @Override
   protected Object getConfigurationObject() {
     return config;
+  }
+
+  @Override
+  protected void postProcessConfiguration() {
+    VaultSecrets.apply(config, config.vault);
   }
 }

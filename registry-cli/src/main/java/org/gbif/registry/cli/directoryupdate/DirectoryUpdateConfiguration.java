@@ -17,6 +17,7 @@ import org.gbif.common.messaging.api.messages.DirectoryChangedMessage;
 import org.gbif.common.messaging.config.MessagingConfiguration;
 import org.gbif.registry.cli.common.DbConfiguration;
 import org.gbif.registry.cli.common.DirectoryConfiguration;
+import org.gbif.registry.cli.common.vault.VaultConfiguration;
 
 import java.util.StringJoiner;
 
@@ -28,6 +29,9 @@ import jakarta.validation.constraints.NotNull;
 
 /** A configuration exclusively for DirectoryUpdater. */
 public class DirectoryUpdateConfiguration {
+
+  /** Reads configuration secrets from Vault when set. */
+  public VaultConfiguration vault;
 
   @ParametersDelegate @Valid @NotNull public DbConfiguration db = new DbConfiguration();
 

@@ -16,6 +16,7 @@ package org.gbif.registry.cli.datasetupdater;
 import org.gbif.cli.BaseCommand;
 import org.gbif.cli.Command;
 import org.gbif.registry.cli.common.SingleColumnFileReader;
+import org.gbif.registry.cli.common.vault.VaultSecrets;
 
 import java.util.List;
 import java.util.UUID;
@@ -50,6 +51,11 @@ public class DatasetUpdaterCommand extends BaseCommand {
   @Override
   protected Object getConfigurationObject() {
     return config;
+  }
+
+  @Override
+  protected void postProcessConfiguration() {
+    VaultSecrets.apply(config, config.vault);
   }
 
   /**
