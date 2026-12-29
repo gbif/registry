@@ -62,6 +62,9 @@ mvn spotless:apply
 
 For more information see [documentation](https://github.com/diffplug/spotless/tree/master/plugin-maven).
 
+## Secrets in Vault
+
+Database credentials, app keys and other secrets can be read from Vault, see [docs/vault.md](docs/vault.md).
 
 ## Modules
  Project modules:

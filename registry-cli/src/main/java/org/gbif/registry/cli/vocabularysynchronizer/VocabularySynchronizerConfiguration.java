@@ -15,6 +15,7 @@ package org.gbif.registry.cli.vocabularysynchronizer;
 
 import org.gbif.common.messaging.config.MessagingConfiguration;
 import org.gbif.registry.cli.common.DbConfiguration;
+import org.gbif.registry.cli.common.vault.VaultConfiguration;
 import org.gbif.registry.cli.datasetindex.ElasticsearchConfig;
 
 import java.util.Set;
@@ -31,6 +32,9 @@ import lombok.Setter;
 
 @Data
 public class VocabularySynchronizerConfiguration {
+
+  /** Reads configuration secrets from Vault when set. */
+  public VaultConfiguration vault;
 
   @ParametersDelegate @Valid @NotNull
   public MessagingConfiguration messaging = new MessagingConfiguration();

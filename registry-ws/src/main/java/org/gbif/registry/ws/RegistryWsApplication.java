@@ -13,6 +13,8 @@
  */
 package org.gbif.registry.ws;
 
+import java.util.Map;
+
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -63,6 +65,9 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 public class RegistryWsApplication {
   public static void main(String[] args) {
     System.setProperty("org.apache.tomcat.util.buf.UDecoder.ALLOW_ENCODED_SLASH", "true");
-    SpringApplication.run(RegistryWsApplication.class, args);
+    SpringApplication app = new SpringApplication(RegistryWsApplication.class);
+    // Vault is opt-in: deployments using it set spring.cloud.vault.enabled=true
+    app.setDefaultProperties(Map.of("spring.cloud.vault.enabled", "false"));
+    app.run(args);
   }
 }

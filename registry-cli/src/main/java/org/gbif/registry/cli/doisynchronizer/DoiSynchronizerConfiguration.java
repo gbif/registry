@@ -16,6 +16,7 @@ package org.gbif.registry.cli.doisynchronizer;
 import org.gbif.common.messaging.config.MessagingConfiguration;
 import org.gbif.registry.cli.common.DataCiteConfiguration;
 import org.gbif.registry.cli.common.DbConfiguration;
+import org.gbif.registry.cli.common.vault.VaultConfiguration;
 
 import java.util.StringJoiner;
 
@@ -26,6 +27,9 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 
 public class DoiSynchronizerConfiguration {
+
+  /** Reads configuration secrets from Vault when set. */
+  public VaultConfiguration vault;
 
   @Parameter(names = "--portal-url")
   @NotNull

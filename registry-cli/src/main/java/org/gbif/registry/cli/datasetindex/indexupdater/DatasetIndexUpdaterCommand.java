@@ -15,6 +15,7 @@ package org.gbif.registry.cli.datasetindex.indexupdater;
 
 import org.gbif.cli.Command;
 import org.gbif.cli.service.ServiceCommand;
+import org.gbif.registry.cli.common.vault.VaultSecrets;
 
 import org.kohsuke.MetaInfServices;
 
@@ -37,5 +38,10 @@ public class DatasetIndexUpdaterCommand extends ServiceCommand {
   @Override
   protected Object getConfigurationObject() {
     return config;
+  }
+
+  @Override
+  protected void postProcessConfiguration() {
+    VaultSecrets.apply(config, config.getVault());
   }
 }

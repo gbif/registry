@@ -6,6 +6,8 @@ This module provides a CLI service that listens for updates to DOIs and updates 
 
 The project is built as a single JAR, and run using a configuration file.  Examples are in the `example-confs` directory.
 
+Secrets can be read from Vault with a `vault` block in the configuration, see [Secrets in Vault](../docs/vault.md#registry-cli-configuration).
+
 
 ### doi-updater
 Listen to DoiUpdate messages, take DOI updates and send them to DataCite. Updates the status of the DOI in the Registry database.

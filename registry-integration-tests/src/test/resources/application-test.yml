@@ -191,6 +191,8 @@ spring:
   cloud:
     compatibility-verifier:
       enabled: false
+    vault:
+      enabled: false
     zookeeper:
       enabled: false
       discovery:
